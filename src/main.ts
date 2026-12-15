@@ -1,6 +1,6 @@
 import './style.css';
 import { DEFAULT_SET, deleteSet, exportAll, exportBackup, freeName, importBackup, isDirty, listSets, loadSet, markDirty, markSaved, remove, renameSet, saveMany, staleSets } from './glyphstore/db';
-import { DEFAULT_LETTER_GAP, merge, optimize, reviewKeys, type Decision, type Tuned } from './glyphstore/optimize';
+import { DEFAULT_LETTER_GAP, lazy, merge, optimize, reviewKeys, type Decision, type Tuned } from './glyphstore/optimize';
 import { SAMPLE_SET, SAMPLES, isSample, sampleOf, sampleVariants } from './glyphstore/sample';
 import { symbolVariants } from './glyphstore/symbols';
 import type { Variant } from './glyphstore/types';
@@ -9,7 +9,7 @@ import { toPdf } from './export/pdf';
 import { forEachPage } from './export/pages';
 import { fitSize } from './renderer/fit';
 import { GN_A4, gnHint, gnPaper, goodnotesFile } from './export/goodnotes';
-import { pagesOf } from './import/load';
+import { loadPdfjs, pagesOf } from './import/load';
 import { paint, setupPencil } from './import/pencil';
 import { drawGuides } from './import/guides';
 import { drawPage, type Background, type DrawOpts } from './renderer/draw';
@@ -17,7 +17,6 @@ import { DEFAULT_WORD_GAP, glyphAt, layout, profile, swapVariant, type Page, typ
 import { extractBox, extractPage } from './segmentation/extract';
 import { clean } from './renderer/clean';
 import { measureLines, mergeStyles, summarize, type LineMeasure, type TextStyle } from './segmentation/style';
-import { buildTemplatePdf } from './template/pdf';
 import { AI_PROMPT } from './prompt';
 import { TEXT_MAX, takeText } from './handover';
 import { iosSafariHint } from './install';
@@ -51,21 +50,34 @@ let style: TextStyle | null = null; // learned from free-text notes, per handwri
 
 const loadStyle = () => { style = active ? JSON.parse(localStorage.getItem(`style:${active}`) ?? 'null') : null; };
 
-let strong: Tuned = tuned; // strongest pass, shown in the review sheet
+let strongest: Tuned | null = null;
+/** Strongest pass, shown in the review sheet. Made when first needed: it costs as much as the normal one. */
+const strong = () => (strongest ??= optimize(raw, 1.5));
 const decisions = (): Record<string, Decision> => JSON.parse(localStorage.getItem(`review:${active}`) ?? '{}');
 
 function rebuild() {
-  strong = optimize(raw, 1.5);
-  tuned = merge(raw, optimize(raw, n('optimize')), strong, decisions());
+  strongest = null;
+  const d = decisions(), auto = optimize(raw, n('optimize'));
+  tuned = merge(raw, auto, Object.values(d).includes('accept') ? strong() : auto, d);
   // Symbols the set lacks (arrows, +, =, ✓ …) are drawn as pen strokes, so pasted AI answers come out complete.
   // A sample's ² ³ are its font's printed exponents (tiny, in Druckschrift a mere tick): left out, so they are written from its own digits like every other exponent.
   const own = sampleOf(active) ? tuned.variants.filter((v) => !'²³'.includes(v.key)) : tuned.variants;
   const all = [...own, ...symbolVariants(own)];
-  for (const v of all) v.prof = profile(v.alpha, v.w, v.h, v.baseline);
+  for (const v of all) lazy(v, 'prof', () => profile(v.alpha, v.w, v.h, v.baseline));
   bySrc = new Map(all.map((v) => [v.src, v]));
   lib = new Map();
   for (const v of all) lib.set(v.key, [...(lib.get(v.key) ?? []), v]);
   schedule();
+  const gone = missingCard();
+  $('missingManage').replaceChildren(...(gone ? [gone] : []));
+  gridStale = true;
+  refreshGrid();
+}
+let gridStale = false;
+/** The Zeichen tab is hundreds of little pictures: only drawn when it is open. */
+function refreshGrid() {
+  if (!gridStale || !$('glyphs').classList.contains('on')) return;
+  gridStale = false;
   renderGrid();
 }
 
@@ -547,6 +559,7 @@ function show(tab: string) {
   document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   scrollTo(0, 0);
   if (tab === 'write') schedule();
+  if (tab === 'glyphs') setTimeout(refreshGrid); // the tab itself shows at once
 }
 document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.onclick = () => show(b.dataset.tab!));
 $('settingsOpen').onclick = () => { $('settings').hidden = false; };
@@ -558,15 +571,15 @@ document.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b) => b.onc
 const log = (msg: string) => { $('log').textContent += msg + '\n'; };
 
 $('template').onclick = async () => {
-  const pdf = await buildTemplatePdf();
+  const pdf = await (await import('./template/pdf')).buildTemplatePdf();
   download(new Blob([pdf as BlobPart], { type: 'application/pdf' }), 'handschrift-vorlage.pdf');
 };
 $('templateSymbols').onclick = async () => {
-  const pdf = await buildTemplatePdf([SYMBOL_PAGE]);
+  const pdf = await (await import('./template/pdf')).buildTemplatePdf([SYMBOL_PAGE]);
   download(new Blob([pdf as BlobPart], { type: 'application/pdf' }), 'handschrift-symbole.pdf');
 };
 $('templateCursive').onclick = async () => {
-  const pdf = await buildTemplatePdf(CURSIVE_PAGES);
+  const pdf = await (await import('./template/pdf')).buildTemplatePdf(CURSIVE_PAGES);
   download(new Blob([pdf as BlobPart], { type: 'application/pdf' }), 'handschrift-schreibschrift.pdf');
 };
 
@@ -877,7 +890,7 @@ let rKeys: string[] = [], rAt = 0;
 
 function openReview() {
   const d = decisions();
-  rKeys = reviewKeys(raw, strong);
+  rKeys = reviewKeys(raw, strong());
   rAt = Math.max(0, rKeys.findIndex((k) => !d[k]));
   if (!rKeys.length) return toast('Hier gibt es nichts zu prüfen.');
   $('review').hidden = false;
@@ -888,7 +901,7 @@ function renderReview() {
   if (rAt >= rKeys.length) { closeReview(); toast('Alles geprüft.'); return; }
   const key = rKeys[rAt], d = decisions()[key];
   const vs = raw.filter((v) => v.key === key);
-  const strongBy = new Map(strong.variants.map((v) => [v.src, v]));
+  const strongBy = new Map(strong().variants.map((v) => [v.src, v]));
   $('reviewKey').replaceChildren(key, Object.assign(document.createElement('small'), {
     textContent: d === 'accept' ? 'übernommen' : d === 'reject' ? 'Original behalten' : 'noch offen',
   }));
@@ -896,7 +909,7 @@ function renderReview() {
   $('reviewBefore').replaceChildren(...vs.map((v) => frame(v)));
   $('reviewAfter').replaceChildren(...vs.map((v) => {
     const box = frame(v, strongBy.get(v.src));
-    if (strong.excluded.has(v.src)) box.classList.add('out');
+    if (strong().excluded.has(v.src)) box.classList.add('out');
     return box;
   }));
   $<HTMLButtonElement>('reviewBack').disabled = rAt === 0;
@@ -920,7 +933,7 @@ function closeReview() { $('review').hidden = true; setTimeout(rebuild, 50); }
 
 /** Strong optimisation for every character not decided yet; returns how many. */
 function acceptOpen() {
-  const all = decisions(), open = reviewKeys(raw, strong).filter((k) => !all[k]);
+  const all = decisions(), open = reviewKeys(raw, strong()).filter((k) => !all[k]);
   for (const k of open) all[k] = 'accept';
   localStorage.setItem(`review:${active}`, JSON.stringify(all));
   markDirty(active);
@@ -996,13 +1009,12 @@ function renderGrid() {
   $('glyphsTitle').textContent = active ? `Zeichen von „${active}“` : 'Keine Handschrift ausgewählt';
   const wanted = all.filter((k) => !DRAWN.test(k) && !OPTIONAL.has(k)); // arrows are always drawn; pairs and words are extras
   $('coverage').textContent = active ? `${wanted.filter((k) => byKey.has(k)).length} von ${wanted.length} vorhanden.` : '';
-  const d = decisions(), toReview = active ? reviewKeys(raw, strong) : [], open = toReview.filter((k) => !d[k]).length;
+  const d = decisions(), toReview = active ? reviewKeys(raw, strong()) : [], open = toReview.filter((k) => !d[k]).length;
   $('reviewOpen').hidden = !toReview.length;
   $('reviewOpen').textContent = open ? `Optimierung prüfen (${open} offen)` : 'Optimierung erneut prüfen';
   $('acceptAll').hidden = !open;
 
   const gone = missingCard();
-  $('missingManage').replaceChildren(...(active && gone ? [gone] : []));
   const few = FREQUENT.filter((k) => (byKey.get(k)?.length ?? 0) < 3);
   const need = document.createElement('p');
   need.className = 'note info need';
@@ -1020,7 +1032,7 @@ function renderGrid() {
     if (k) openLetter(k);
   };
 
-  $('grid').replaceChildren(...(!active ? [] : [...(gone ? [missingCard()!] : []), ...(few.length ? [need] : []), ...groups.flatMap(([title, keys]) => {
+  $('grid').replaceChildren(...(!active ? [] : [...(gone ? [gone] : []), ...(few.length ? [need] : []), ...groups.flatMap(([title, keys]) => {
     const h = document.createElement('h3');
     h.textContent = title;
     const group = document.createElement('div');
@@ -1093,6 +1105,9 @@ function backupReminder() {
   $('install').hidden = false;
 }
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js');
+// The PDF parts come after the start, but before anyone needs them: the share sheet only opens right after a tap, and a page
+// left open over an update would no longer find its old files.
+setTimeout(() => { for (const part of [import('pdf-lib'), import('./template/pdf'), loadPdfjs()]) part.catch(() => {}); }, 3000);
 listSets().then((s) => {
   sets = s;
   if (!sets.length && !localStorage.getItem('welcomed')) $('intro').hidden = false; // first start: short intro, then the welcome choices

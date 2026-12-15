@@ -1,5 +1,6 @@
 import { MM, XH } from '../template/layout';
 import { SUB, SUB_LETTERS, SUP, SUP_LETTERS } from '../renderer/clean';
+import { copy, lazy } from './optimize';
 import type { Variant } from './types';
 
 type Pt = [number, number];
@@ -144,7 +145,7 @@ export function symbolVariants(have: Variant[], n = 3): Variant[] {
     if (keys.has(ch)) continue;
     for (const v of all) {
       const k = (v.scale ?? 1) * f;
-      if (v.key === from) out.push({ ...v, src: `${tag}:${v.src}`, key: ch, scale: k, baseline: v.baseline + (lift * X) / k, entry: null, exit: null });
+      if (v.key === from) out.push(copy(v, { src: `${tag}:${v.src}`, key: ch, scale: k, baseline: v.baseline + (lift * X) / k, entry: null, exit: null }));
     }
   }
   return out;
@@ -159,7 +160,7 @@ function rasterize(src: string, key: string, lines: Pt[][], pen: number): Varian
   const id = `${src}|${lines.join(';')}`; // the jitter depends on which symbols come before, so the points are part of the key
   let v = cache.get(id);
   if (!v) cache.set(id, v = draw(src, key, lines, pen));
-  return { ...v }; // callers hang their own fields on it; the bitmap is shared and never written to
+  return copy(v); // callers hang their own fields on it; the bitmap is shared and never written to
 }
 
 function draw(src: string, key: string, lines: Pt[][], pen: number): Variant {
@@ -167,19 +168,22 @@ function draw(src: string, key: string, lines: Pt[][], pen: number): Variant {
   const all = lines.flat();
   const x0 = Math.floor(Math.min(...all.map((p) => p[0]))) - pad, y0 = Math.floor(Math.min(...all.map((p) => p[1]))) - pad;
   const w = Math.ceil(Math.max(...all.map((p) => p[0]))) + pad - x0, h = Math.ceil(Math.max(...all.map((p) => p[1]))) + pad - y0;
-  const alpha = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const px = x + x0 + 0.5, py = y + y0 + 0.5;
-    let a = 0;
-    for (const l of lines) {
-      if (l.length === 1) { a = Math.max(a, dot + 0.5 - Math.hypot(px - l[0][0], py - l[0][1])); continue; }
-      for (let k = 1; k < l.length; k++) {
-        const [ax, ay] = l[k - 1], [bx, by] = l[k], dx = bx - ax, dy = by - ay;
-        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
-        a = Math.max(a, pen + 0.5 - Math.hypot(px - ax - t * dx, py - ay - t * dy));
+  const bitmap = () => {
+    const alpha = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const px = x + x0 + 0.5, py = y + y0 + 0.5;
+      let a = 0;
+      for (const l of lines) {
+        if (l.length === 1) { a = Math.max(a, dot + 0.5 - Math.hypot(px - l[0][0], py - l[0][1])); continue; }
+        for (let k = 1; k < l.length; k++) {
+          const [ax, ay] = l[k - 1], [bx, by] = l[k], dx = bx - ax, dy = by - ay;
+          const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+          a = Math.max(a, pen + 0.5 - Math.hypot(px - ax - t * dx, py - ay - t * dy));
+        }
       }
+      alpha[y * w + x] = Math.round(Math.min(1, Math.max(0, a)) * 255);
     }
-    alpha[y * w + x] = Math.round(Math.min(1, Math.max(0, a)) * 255);
-  }
-  return { src, key, w, h, baseline: -y0, entry: null, exit: null, strokeW: 2 * pen, alpha };
+    return alpha;
+  };
+  return lazy({ src, key, w, h, baseline: -y0, entry: null, exit: null, strokeW: 2 * pen } as Variant, 'alpha', bitmap);
 }

@@ -30,6 +30,15 @@ export function pairGap(v: Variant): number {
   return best;
 }
 
+/** Sets o[key] to make(), worked out when it is first read: a text uses a few dozen of the hundreds of glyphs. */
+export function lazy<T, K extends keyof T>(o: T, key: K, make: () => T[K]): T {
+  let made: T[K] | undefined;
+  return Object.defineProperty(o, key, { configurable: true, enumerable: true, get: () => (made ??= make()) });
+}
+/** Like { ...o, ...change }, but a lazy field stays lazy (the spread would read it). */
+export const copy = <T extends object>(o: T, change: Partial<T> = {}): T =>
+  Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(o)) as T, change);
+
 // Widening is the slow part and the sliders re-run optimize(): remember results per glyph, delta and dot size (rounded).
 const widened = new WeakMap<Uint8Array, Map<string, Uint8Array>>();
 function widenCached(v: Variant, delta: number, dot: number): Uint8Array {
@@ -55,10 +64,10 @@ function evenPen(vs: Variant[], amount: number): Variant[] {
     const goal = target / k, delta = w ? Math.max(-0.8, Math.min(0.8, ((goal - w) / 2) * amount)) : 0;
     const d = Math.abs(delta) < 0.05 * w ? 0 : delta;
     const f = w ? (w + 2 * d) / w : 1;
-    return {
-      ...v, alpha: widenCached(v, d, 3.4 * goal), strokeW: v.strokeW * f, // dots about 3.4 pen widths across
+    return lazy({
+      ...v, strokeW: v.strokeW * f,
       entry: v.entry && { ...v.entry, w: v.entry.w * f }, exit: v.exit && { ...v.exit, w: v.exit.w * f },
-    };
+    }, 'alpha', () => widenCached(v, d, 3.4 * goal)); // dots about 3.4 pen widths across
   });
 }
 

@@ -1,6 +1,5 @@
 import { clearDraft, loadDraft, saveDraft } from '../glyphstore/db';
 import { MM, PAGE, TEMPLATE_PAGES, quickBoxes, type Box } from '../template/layout';
-import { buildTemplatePdf } from '../template/pdf';
 import { pagesOf } from './load';
 import { drawGuides } from './guides';
 
@@ -13,6 +12,7 @@ const strokes = TEMPLATE_PAGES.map((): Stroke[] => []);
 let page = 0, zoom = 1, penSeen = false;
 
 async function templatePage(p: number): Promise<ImageData> {
+  const { buildTemplatePdf } = await import('../template/pdf');
   const pdf = await buildTemplatePdf([p]);
   for await (const { img } of pagesOf(new File([pdf as BlobPart], 'vorlage.pdf', { type: 'application/pdf' }))) return img;
   throw new Error('Vorlage konnte nicht erzeugt werden.');

@@ -12,9 +12,9 @@ const swBuildId = {
   closeBundle() {
     const id = createHash('sha1').update(readFileSync(join(outDir, 'index.html'))).digest('hex').slice(0, 10);
     const sw = join(outDir, 'sw.js');
-    // the sample fonts are loaded only when a sample is picked, so index.html does not name them: hand sw.js the list
-    const fonts = readdirSync(join(outDir, 'assets')).filter((f) => f.endsWith('.ttf')).map((f) => `./assets/${f}`);
-    writeFileSync(sw, readFileSync(sw, 'utf8').replace('__BUILD__', id).replace('__FONTS__', fonts.join(',')));
+    // fonts and the PDF parts are loaded later, so index.html does not name them: hand sw.js the list
+    const assets = readdirSync(join(outDir, 'assets')).map((f) => `./assets/${f}`);
+    writeFileSync(sw, readFileSync(sw, 'utf8').replace('__BUILD__', id).replace('__ASSETS__', assets.join(',')));
   },
 };
 

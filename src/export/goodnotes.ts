@@ -1,7 +1,6 @@
 // Writes a .goodnotes file whose writing is real GoodNotes ink (ballpoint strokes): erasable, lasso-movable.
 // The format is undocumented. Field layout after InkLift's notes (https://github.com/yellowHatpro/InkLift,
 // docs/goodnotes-format.md, MIT); a GoodNotes update may break it.
-import { PDFDocument, rgb } from 'pdf-lib';
 import type { Background } from '../renderer/draw';
 import type { Page } from '../renderer/layout';
 import type { Variant } from '../glyphstore/types';
@@ -394,6 +393,7 @@ export function gnPaper(background: Background, lineH: number, margin: number): 
 
 /** The paper as a PDF, drawn like GoodNotes' own (white page, grey 0.5 pt lines at the same places; none on blank paper). */
 export async function paperPdf(paper: GnPaper): Promise<Uint8Array> {
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const p = PAPERS[paper], doc = await PDFDocument.create(), page = doc.addPage([A4.w, A4.h]), grey = rgb(0.8156863, 0.8235294, 0.827451);
   page.drawRectangle({ x: 0, y: 0, width: A4.w, height: A4.h, color: rgb(1, 1, 1) });
   const last = paper === 'squared' ? A4.h : A4.h - 15; // ruled paper ends above the edge: wide at 825 pt, narrow at 820.5 (not 838)

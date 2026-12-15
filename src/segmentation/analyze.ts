@@ -37,14 +37,15 @@ export function zhangSuen(bin: Uint8Array, w: number, h: number): Uint8Array {
       const del: number[] = [];
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         if (!img[y * w + x]) continue;
-        const p = [at(x, y - 1), at(x + 1, y - 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1), at(x - 1, y + 1), at(x - 1, y), at(x - 1, y - 1)];
-        const b = p.reduce((s, v) => s + v, 0);
+        // plain numbers, no array per pixel: this runs over every letter when the app starts
+        const N = at(x, y - 1), NE = at(x + 1, y - 1), E = at(x + 1, y), SE = at(x + 1, y + 1);
+        const S = at(x, y + 1), SW = at(x - 1, y + 1), W = at(x - 1, y), NW = at(x - 1, y - 1);
+        const b = N + NE + E + SE + S + SW + W + NW;
         if (b < 2 || b > 6) continue;
-        let a = 0;
-        for (let i = 0; i < 8; i++) if (!p[i] && p[(i + 1) % 8]) a++;
+        // changes from background to ink around the pixel
+        const a = (NE & ~N) + (E & ~NE) + (SE & ~E) + (S & ~SE) + (SW & ~S) + (W & ~SW) + (NW & ~W) + (N & ~NW);
         if (a !== 1) continue;
-        // p[0]=N p[2]=E p[4]=S p[6]=W
-        if (pass === 0 ? p[0] * p[2] * p[4] || p[2] * p[4] * p[6] : p[0] * p[2] * p[6] || p[0] * p[4] * p[6]) continue;
+        if (pass === 0 ? N * E * S || E * S * W : N * E * W || N * S * W) continue;
         del.push(y * w + x);
       }
       for (const i of del) img[i] = 0;

@@ -1,8 +1,12 @@
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { MM, PAGE } from '../template/layout';
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+/** Large and only needed for PDFs: fetched on its own, so the app itself starts sooner. */
+export async function loadPdfjs() {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  return pdfjs;
+}
 
 const MAX_TALL = 3; // tallest accepted picture, in page widths (A4 is 1.41)
 
@@ -22,7 +26,7 @@ function canvasOf(w: number, h: number) {
 export async function* pagesOf(file: File): AsyncGenerator<{ img: ImageData; pxPerMm: number }> {
   const W = PAGE.w * MM;
   if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-    const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+    const task = (await loadPdfjs()).getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
     const doc = await task.promise.catch((e: Error) => {
       throw new Error(e.name === 'PasswordException' ? 'Die PDF ist passwortgeschützt – bitte ohne Passwort exportieren.' : 'Die Datei lässt sich nicht als PDF lesen (beschädigt oder keine PDF).');
     });

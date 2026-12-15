@@ -601,7 +601,8 @@ $<HTMLInputElement>('file').onchange = async (ev) => {
   await importInto([...input.files ?? []].map((f) => [f.name, () => pagesOf(f)]));
   input.value = '';
 };
-setupPencil((pages) => importInto([['In der App ausgefüllt', () => pages]], true), toast);
+setupPencil((pages) => importInto([['In der App ausgefüllt', () => pages]], true),
+  async () => new Set((await loadSet($<HTMLInputElement>('setName').value.trim() || DEFAULT_SET)).map((v) => v.key)), toast);
 
 /** Ruling preset (index into rules()) the learned line spacing matches: within 0.35 mm, the notes were written on it. */
 const ruleOf = (lineH: number) => rules().findIndex((v) => Math.abs(v - lineH) <= 0.35);

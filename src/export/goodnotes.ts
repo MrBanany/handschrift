@@ -35,8 +35,9 @@ const N8: Pt[] = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [
 /**
  * Centre lines of an ink bitmap (glyph px): thinned to a 1-px skeleton, then walked from the line ends.
  * w: the ink width along each line (glyph px), measured on the bitmap: a dot is as wide as it is, not as the pen.
+ * letter: the picture is one letter, so strokes the pen left just apart (the bar and stem of an F) are joined too.
  */
-export function centerlines(alpha: Uint8Array, w: number, h: number): { pts: Pt[]; w: number }[] {
+export function centerlines(alpha: Uint8Array, w: number, h: number, letter = false): { pts: Pt[]; w: number }[] {
   const bin = alpha.map((a) => (a >= 110 ? 1 : 0));
   const sk = zhangSuen(bin, w, h);
   // thinning can erase a perfectly round blob (a dot) completely: keep its middle pixel
@@ -63,7 +64,7 @@ export function centerlines(alpha: Uint8Array, w: number, h: number): { pts: Pt[
     return out;
   };
   const seen = new Uint8Array(w * h), paths: { pts: Pt[]; w: number; comp: number; knot?: boolean }[] = [];
-  const walk = (start: number, leftover = false) => {
+  const trace = (start: number) => {
     const path = [start];
     let joined = false;
     seen[start] = 1;
@@ -82,6 +83,16 @@ export function centerlines(alpha: Uint8Array, w: number, h: number): { pts: Pt[
       seen[next] = 1;
       path.push(next);
       prev = cur; cur = next;
+    }
+    return { path, joined };
+  };
+  const walk = (start: number, leftover = false) => {
+    let { path, joined } = trace(start);
+    // a line without a free end (the bowl of a P) is picked up somewhere in its middle: follow it the other way too,
+    // or the rest falls into crumbs, and the dropped ones leave gaps
+    if (leftover && nbs(start).some((n) => !seen[n])) {
+      const back = trace(start);
+      if (back.path.length > 3 || !back.joined) { path = [...back.path.reverse(), ...path.slice(1)]; joined &&= back.joined; }
     }
     // a pixel or two the walks skipped at a staircase corner, next to a line already drawn: not a stroke of its own
     // (each came out as a pen-wide dot on the line, 15 of them on a small o: they stay behind when the letter is erased)
@@ -106,7 +117,58 @@ export function centerlines(alpha: Uint8Array, w: number, h: number): { pts: Pt[
   const widths = paths.filter((p) => p.pts.length >= 4).map((p) => p.w).sort((a, b) => a - b);
   const pen = widths.length ? widths[widths.length >> 1] : 0;
   const kept = paths.filter((p) => comps[p.comp].size >= 0.5 * pen * pen);
-  return kept.map((p) => ({ pts: simplify(smooth(p.pts), 0.7), w: p.knot && pen ? Math.min(p.w, pen) : p.w }));
+  const lines = kept.map((p) => ({ pts: simplify(smooth(p.pts), 0.7), w: p.knot && pen ? Math.min(p.w, pen) : p.w, comp: p.comp }));
+  joinParts(lines, letter);
+  return lines.map(({ pts, w }) => ({ pts, w }));
+}
+
+const GAP = 10; // px (0.2 x-heights): strokes of one letter at most this far apart, ink to ink, were meant to touch
+const DOT_LEN = 12; // px: a shorter line is a dot or a speck, never joined to the letter
+
+/** The point of line q nearest to p, and how far away it is. */
+function nearest(p: Pt, q: Pt[]): { d: number; at: Pt } {
+  let best = { d: Infinity, at: q[0] };
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i], b = q[i + 1] ?? a, dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0;
+    const at: Pt = [a[0] + t * dx, a[1] + t * dy], d = Math.hypot(p[0] - at[0], p[1] - at[1]);
+    if (d < best.d) best = { d, at };
+  }
+  return best;
+}
+
+const crosses = (p: Pt[], q: Pt[]) => {
+  const side = (a: Pt, b: Pt, c: Pt) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  return p.some((a, i) => i > 0 && q.some((c, j) => j > 0
+    && side(p[i - 1], a, q[j - 1]) * side(p[i - 1], a, c) < 0 && side(q[j - 1], c, p[i - 1]) * side(q[j - 1], c, a) < 0));
+};
+
+/**
+ * Runs a line on to the stroke it belongs to, nearest pair first: its end, or a corner (the K's arms towards its stem). Ink that was one piece is always one piece again
+ * (thinning drops short spurs at junctions); pieces the pen left apart only in a single letter and only over a small gap.
+ */
+function joinParts(lines: { pts: Pt[]; w: number; comp: number }[], letter: boolean) {
+  const part = lines.map((_, i) => i);
+  const unite = (i: number, j: number) => { const from = part[j], to = part[i]; part.forEach((p, k) => { if (p === from) part[k] = to; }); };
+  const long = lines.map(({ pts }) => pts.reduce((s, p, i) => s + (i ? Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0) >= DOT_LEN);
+  const gaps: { i: number; j: number; from: Pt; d: number; at: Pt }[] = []; // point of line i -> nearest point of line j
+  lines.forEach((a, i) => lines.forEach((b, j) => {
+    if (i === j) return;
+    const touch = 0.8 * (a.w + b.w) / 2; // the round pen ends still overlap
+    if (i < j && crosses(a.pts, b.pts)) unite(i, j);
+    for (const from of a.pts) {
+      const n = nearest(from, b.pts);
+      if (n.d <= touch) unite(i, j);
+      else if (a.comp === b.comp || (letter && long[i] && long[j] && n.d - (a.w + b.w) / 2 <= GAP)) gaps.push({ i, j, from, ...n });
+    }
+  }));
+  for (const { i, j, from, at } of gaps.sort((a, b) => a.d - b.d)) {
+    if (part[i] === part[j]) continue;
+    const { pts } = lines[i], k = pts.indexOf(from);
+    if (k === pts.length - 1) pts.push(at); else if (k === 0) pts.unshift(at);
+    else pts.splice(k + 1, 0, at, from); // out to the other stroke and back, still one pen stroke
+    unite(i, j);
+  }
 }
 
 /** Smooth the pixel staircase of a skeleton path (1-2-1 average, twice), ends stay where they are. */
@@ -134,7 +196,8 @@ function simplify(p: Pt[], eps: number): Pt[] {
 const lineCache = new WeakMap<Uint8Array, { pts: Pt[]; w: number }[]>();
 /** Centre lines of a glyph (glyph px), made once per bitmap. Also what the picture is drawn from (renderer/draw). */
 export function glyphLines(v: Variant) {
-  if (!lineCache.has(v.alpha)) lineCache.set(v.alpha, centerlines(v.alpha, v.w, v.h));
+  // shortcut: letters whose dots are written as long strokes (ä, i …) and pairs/words keep the gaps the pen left; tell dots from strokes by place when that shows
+  if (!lineCache.has(v.alpha)) lineCache.set(v.alpha, centerlines(v.alpha, v.w, v.h, /^[a-hk-zA-Z0-9ß]$/.test(v.key)));
   return lineCache.get(v.alpha)!;
 }
 

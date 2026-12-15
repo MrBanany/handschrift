@@ -32,6 +32,34 @@ describe('goodnotes export', () => {
     expect(shape(30, 30, [[5, 2, 9, 27], [16, 2, 20, 27], [10, 12, 15, 14], [5, 2, 20, 5]])).toHaveLength(2); // the bar between the legs stays
   });
 
+  it('follows a line without a free end both ways instead of leaving crumbs (the bowl of a P)', () => {
+    const w = 80, h = 120, a = new Uint8Array(w * h);
+    const P = [[4, 112], [15, 61], [9, 16], [20, 15], [41, 7], [66, 14], [61, 28], [57, 49], [34, 62], [11, 56]];
+    for (let i = 1; i < P.length; i++) for (let t = 0; t <= 1; t += 0.005) for (let d = 0; d < 9; d++) {
+      const x = P[i - 1][0] + (P[i][0] - P[i - 1][0]) * t, y = P[i - 1][1] + (P[i][1] - P[i - 1][1]) * t;
+      a[Math.round(y + ((d / 3) | 0) - 1) * w + Math.round(x + (d % 3) - 1)] = 255;
+    }
+    expect(centerlines(a, w, h).length).toBeLessThanOrEqual(3); // was 12 pieces, with gaps where tiny ones were dropped
+  });
+
+  it('joins the parts of a letter the pen left just apart, but never dots or the letters of a pair', () => {
+    const shape = (rects: number[][], letter: boolean) => {
+      const w = 40, h = 60, a = new Uint8Array(w * h);
+      for (const [x0, y0, x1, y1] of rects) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) a[y * w + x] = 255;
+      return centerlines(a, w, h, letter);
+    };
+    const reaches = (lines: ReturnType<typeof centerlines>, x: number, y: number) => lines.some((l) => l.pts.some((p) => Math.hypot(p[0] - x, p[1] - y) < 3));
+    const T = [[2, 3, 36, 5], [18, 12, 20, 56]]; // bar, stem 6 px below it
+    expect(reaches(shape(T, true), 19.5, 4.5)).toBe(true); // the stem runs up to the bar
+    expect(reaches(shape(T, false), 19.5, 4.5)).toBe(false);
+    expect(shape(T, true)).toHaveLength(2); // no extra stroke in GoodNotes
+    expect(reaches(shape([[2, 3, 36, 5], [18, 25, 20, 56]], true), 19.5, 4.5)).toBe(false); // too far apart: meant that way
+    const arms = Array.from({ length: 41 }, (_, i) => { const x = 12 + Math.abs(i - 20); return [x, 8 + i, x + 3, 8 + i]; }); // a "<" whose corner is 5 px from the stem
+    expect(reaches(shape([[4, 2, 6, 56], ...arms], true), 5.5, 28.5)).toBe(true);
+    const dotted = [[18, 20, 20, 56], [18, 10, 21, 13]]; // a dot just above a stem
+    expect(shape(dotted, true)).toEqual(shape(dotted, false));
+  });
+
   it('drops a speck of scan noise but keeps the dot of an i', () => {
     const w = 20, h = 40, a = new Uint8Array(w * h);
     const fill = (x0: number, y0: number, x1: number, y1: number) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) a[y * w + x] = 255; };

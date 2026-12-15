@@ -4,6 +4,8 @@ Stand: 6. November 2026. Live: https://mrbanany.github.io/handschrift/ (jeder Pu
 
 ## Als Nächstes
 
+- [ ] **Schnellstart am iPad testen** (15. Dezember 2026, nur mit Maus und simuliertem Stift geprüft): Handschriften → neuer Name → „Hier in der App ausfüllen“, ein paar Zeichen schreiben, App ganz schließen, wieder öffnen: Ist alles noch da?
+- [ ] **Buchstaben ohne Lücken in GoodNotes ansehen** (F, E, T, K, N, H, P): `centerlines` verbindet Teile eines Buchstabens bis 0,2 x-Höhen Abstand. Nicht bei Umlauten und bei Paaren/Wörtern.
 - [ ] **„In GoodNotes öffnen“ am iPad testen** (wichtigster Test, neu): Text eingeben → „In GoodNotes öffnen“ → im Teilen-Menü GoodNotes wählen. Öffnet sich die Datei? Lässt sich die Schrift radieren und mit dem Lasso in ein anderes Notizbuch kopieren? Hat sie dort die richtige Größe? Falls GoodNotes die Datei ablehnt: Fehlermeldung notieren. Das Format ist inoffiziell (getestet hat es nur die Mac-Version von GoodNotes 7.1 bei InkLift).
 - [ ] **Buchstaben in der Vorschau antippen** am iPad ausprobieren: andere Variante wählen, „Neu schreiben“ mit dem Pencil.
 - [ ] **iPad-Test** (bewusst ans Ende gelegt)
@@ -174,7 +176,7 @@ Hinweis aus der Recherche: Manche Schulen haben Regeln zu „generierter Handsch
 - Alles mit Helligkeit > 180 gilt nicht als Tinte (`extract.ts`); die grauen Hilfsbuchstaben haben ~222.
 - Die eigene Test-Vorlage liegt in `samples/vorlage.pdf` (nicht im Repository).
 - Notizen-Erkennung (`segmentation/style.ts`): misst Tinte, also x-Höhe plus Strichdicke. `probeStyle()` in main.ts misst eine Probeseite in der eigenen Handschrift genauso und rechnet über das Verhältnis zurück. Test im Browser: Seite mit `layout` + `drawPage` rendern, mit `toPdf` zum PDF machen und über das Datei-Feld `#notes` laden.
-- Ausfüllen in der App: `src/import/pencil.ts`. Die Striche liegen nur im Speicher (bis die App geschlossen wird); beim Übernehmen wird jede beschriebene Seite als Vorlage gerendert, die Striche darauf gemalt und durch dieselbe Erkennung wie ein PDF geschickt (`importInto` in main.ts).
+- Ausfüllen in der App: `src/import/pencil.ts`. Die Striche werden nach jedem Strich als Entwurf gesichert (`saveDraft` in db.ts, eigene Datenbank `handschrift-entwurf`) und erst nach dem Übernehmen gelöscht. Fehlen der Handschrift Grundzeichen (`QUICK_KEYS`, 78 Stück), öffnet sich der Schnellstart: ein Kästchen nach dem anderen. Beim Übernehmen wird jede beschriebene Seite als Vorlage gerendert, die Striche darauf gemalt und durch dieselbe Erkennung wie ein PDF geschickt (`importInto` in main.ts).
 - Textmarker: `clean()` setzt `MARK`-Zeichen, `layout()` legt `page.marks` an, `drawPage()` malt sie vor der Tinte.
 - Hervorhebung: `clean()` markiert Fett/Überschriften mit `EMPH` (Steuerzeichen /), `layout()` zeichnet den Unterstrich als `Connector`.
 - Strukturformeln: clean() schützt [[…]] zuerst (SMILES enthält = # ( ) / \) und stellt es als STRUCT-Zeile wieder her; src/renderer/structure.ts holt mit dem Preprocessor von smiles-drawer die 2-D-Lage (ohne DOM), layout() zeichnet in drawMolecule(). Neue Namen in NAMES (structure.ts) ergänzen.

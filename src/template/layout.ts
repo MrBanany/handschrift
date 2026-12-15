@@ -93,6 +93,14 @@ function buildPages(): Box[][] {
 
 export const TEMPLATE_PAGES = buildPages();
 export const TEMPLATE_KEYS = GROUPS.flat().map((i) => i.key);
+/** Enough to start with: every letter and digit and the common punctuation, one box each. */
+export const QUICK_KEYS = [...SINGLES.filter((k) => /[\p{L}\p{N}]/u.test(k)), ...'.,!?:-()"'];
+/** The first box of every quick-start key not in `have`, in template order. */
+export const quickBoxes = (have: Set<string>): Box[] => {
+  const first = new Map<string, Box>();
+  for (const b of TEMPLATE_PAGES.flat()) if (!first.has(b.key)) first.set(b.key, b);
+  return QUICK_KEYS.filter((k) => !have.has(k)).map((k) => first.get(k)!);
+};
 /** Index of the page with arrows and symbols. */
 export const SYMBOL_PAGE = TEMPLATE_PAGES.findIndex((p) => p[0].key === SYMBOL_KEYS[0]);
 /** Pages with the joined-up writing extras (the last ones). */

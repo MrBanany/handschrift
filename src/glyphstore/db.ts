@@ -58,6 +58,25 @@ export const isDirty = (set: string) => localStorage.getItem(`${DIRTY}:${set}`) 
 export const markSaved = (sets: string[]) => sets.forEach((s) => localStorage.removeItem(`${DIRTY}:${s}`));
 export { markDirty };
 
+// What is being written into the template right now, one record per page. A database of its own: no upgrade of the one that holds the handwritings.
+let draftDb: Promise<IDBDatabase> | null = null;
+function draft<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  draftDb ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open('handschrift-entwurf', 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('pages'); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => { draftDb = null; reject(storageError(req.error)); };
+  });
+  return draftDb.then((d) => new Promise<T>((resolve, reject) => {
+    const t = d.transaction('pages', mode), req = fn(t.objectStore('pages'));
+    t.oncomplete = () => resolve(req.result);
+    t.onerror = t.onabort = () => reject(storageError(t.error));
+  }));
+}
+export const saveDraft = (page: number, strokes: number[][]) => draft('readwrite', (s) => s.put(strokes, page));
+export const loadDraft = async (pages: number) => Promise.all(Array.from({ length: pages }, (_, p) => draft<number[][] | undefined>('readonly', (s) => s.get(p))));
+export const clearDraft = () => draft('readwrite', (s) => s.clear());
+
 /** put() keyed by set + box id: re-importing a page replaces its old samples instead of duplicating them. */
 export const saveMany = async (set: string, vs: Variant[]) => { await tx<void>('readwrite', (s) => { for (const v of vs) s.put({ ...v, set }); }); markDirty(set); };
 export const remove = async (set: string, src: string) => { await tx<undefined>('readwrite', (s) => s.delete([set, src])); markDirty(set); };

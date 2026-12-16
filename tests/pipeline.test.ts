@@ -207,6 +207,25 @@ describe('layout', () => {
     expect(layout(clean('Merke: ab\ncd', () => true), lib, S).pages[0].connectors.filter(long)).toHaveLength(5);
   });
 
+  it('writes short calculations a) b) c) two beside each other, plain text below each other', () => {
+    const pos = (src: string) => { const { pages } = layout(clean(src, () => true), lib, S); return (key: string) => pages[0].glyphs.find((p) => p.g.key === key)!.m; };
+    const m = pos('a)\nw = 1\n\nb)\nd = 1\n\nc)\nr = 1\n\nnun');
+    expect(m('d')[4]).toBeGreaterThan(m('w')[4] + 0.3 * S.pageW); // b) right of a), on the same line
+    expect(Math.abs(m('d')[5] - m('w')[5])).toBeLessThan(2);
+    expect(Math.abs(m('r')[4] - m('w')[4])).toBeLessThan(8); // c) below a)
+    expect(m('r')[5]).toBeGreaterThan(m('w')[5] + S.lineH);
+    expect(m('n')[5]).toBeGreaterThan(m('r')[5] + 1.5 * S.lineH); // a free line before the text after them
+    const t = pos('a) w\n\nb) d');
+    expect(t('d')[5]).toBeGreaterThan(t('w')[5] + S.lineH);
+  });
+
+  it('a heading moves to the next page with its text instead of staying alone at the bottom', () => {
+    for (let n = 15; n < 40; n++) {
+      const { pages } = layout(clean('das\n'.repeat(n) + '## wer\nnun', () => true), lib, S);
+      for (const p of pages) expect(p.lines.at(-1)!.text).not.toBe('wer');
+    }
+  });
+
   it('never splits a card over two pages', () => {
     const long = (c: Page['connectors'][number]) => Math.hypot(c.p[3][0] - c.p[0][0], c.p[3][1] - c.p[0][1]) > 15;
     const { pages } = layout(clean(Array.from({ length: 30 }, () => 'Karteikarte: was\nAntwort: das\naber\nauch').join('\n\n'), () => true), lib, S);

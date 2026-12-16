@@ -569,6 +569,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
    * from clean(), a bit different every time, and as long as its label when one stands above it (->[Kat]).
    * shortcut: the head is two strokes, not the writer's own ">" sample; the label's letters are not joined up.
    */
+  const FRACTION = /^\u0011([^\u0012]*)\u0012([^\u0013]*)\u0013([^\u0011]*)$/;
   const ARROWS = /^(?:\u001b([^\u001c]*)\u001c)?([\u0001\u001f])?([→←⇒⇔↔⇌])$/;
   function drawArrow(am: RegExpExecArray, size: number) {
     const [, label, len, ch] = am, xs = xh * size;
@@ -880,7 +881,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       // left edge does not move them, only a hair of their own
       const bullet = first && /^(?:[•\-–*]|\d{1,2}[.)])$/.test(word);
       if (bullet) lineX = colL + 0.6 + (rand() - 0.5) * 0.3;
-      const fr = /^\u0011([^\u0012]*)\u0012([^\u0013]*)\u0013([^\u0011]*)$/.exec(word);
+      const fr = FRACTION.exec(word);
       const wd = word.includes(ROOT[0]) ? layoutRun(word, size) : fr ? layoutFrac(fr[1], fr[2], fr[3], size) : layoutWord(flatFrac(word), bullet ? size * (0.85 + 0.3 * rand()) : size);
       const lift = bullet ? (rand() - 0.5) * 0.2 * xh : 0;
       // lineX is where the next word's ink starts
@@ -980,6 +981,26 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     return null;
   }
 
+  // Short calculations, a) b) c): two beside each other like in an exercise book, instead of one long column at the left edge.
+  const TASK = new RegExp(`^${HEAD}?(?:${EMPH[0]})?(?:[a-z]|\\d{1,2})\\)`), CALC = /^[^•]*[=≈<>≤≥]/;
+  /** Width of a calculation line with its fractions and roots the way they are written (measure() takes a fraction as 1/2 in a row). */
+  const calcW = (line: string) => line.split(/\s+/).map(strip).filter(Boolean).reduce((a, w) => {
+    const fr = FRACTION.exec(w), d = ARROWS.test(w) ? { inkL: 0, inkR: 4 * xh } : w.includes(ROOT[0]) ? layoutRun(w, 1) : fr ? layoutFrac(fr[1], fr[2], fr[3], 1) : layoutWord(flatFrac(w), 1);
+    return a + d.inkR - d.inkL + wordGapMm(1);
+  }, -wordGapMm(1));
+  /** The lines of the task that starts at line i, its calculation one step in under the label; null if it is something else (text, a list). */
+  const taskAt = (i: number): { lines: string[]; width: number; end: number } | null => {
+    if (!TASK.test(lines[i] ?? '')) return null;
+    let end = i + 1;
+    while (lines[end] && !TASK.test(lines[end])) end++;
+    const own = lines.slice(i, end), W = s.pageW - 2 * s.margin;
+    if (!own.some((l) => CALC.test(l)) || own.some((l) => /^[•\-–\u0019\u0018]|[\uF701-\uF7FF]/.test(l) || l.includes(STRUCT[0]))) return null;
+    if (own.length > 1 && /^\S+$/.test(own[0])) own.splice(0, 2, `${own[0]} ${own[1]}`); // a bare "a)" starts the calculation's first line
+    const width = Math.max(...own.map((l, k) => 1.03 * calcW(l) + (k ? 2 * xh : 0))) + 2.4 * xh; // and the space between the columns
+    return width > W ? null : { lines: own.map((l, k) => (k ? INDENT + l : l)), width, end };
+  };
+  const skipBlank = (i: number) => { while (lines[i] === '') i++; return i; };
+
   const lines = expandMaps(text);
   newLine(true);
   for (let i = 0, afterBlock = false; i < lines.length; i++) {
@@ -987,6 +1008,16 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     if (afterBlock && !line) { afterBlock = false; continue; } // the frame already keeps its distance
     const gap = i > 0 && !afterBlock && !!lines[i - 1];
     if (i > 0) newLine();
+    if (line.startsWith(HEAD) && i + 1 < lines.length) roomFor(lines[i + 1] ? 1 : 2); // a heading never stays alone at the bottom of a page
+    const one = taskAt(i);
+    if (one) {
+      const W = s.pageW - 2 * s.margin, at = skipBlank(one.end), next = taskAt(at), two = next && one.width + next.width <= W ? next : null;
+      // the right one starts in the middle of the page, unless one of them needs more than half
+      placeBlock([one.lines, two?.lines ?? []], gap, two ? Math.min(Math.max(0.5, one.width / W), 1 - two.width / W) : 1, false);
+      i = (two ?? one).end - 1;
+      if (lines[i + 1] && !taskAt(i + 1)) lineDown = Math.max(lineDown, 1); // a free line before whatever follows
+      continue;
+    }
     /** The following lines that end with k (an empty line between them does not end the block). */
     const take = (k: string) => {
       const out: string[] = [];

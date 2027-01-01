@@ -91,9 +91,9 @@ function toVariant(key: string, w: Word, { mask, lines }: Cut, e: Extent, base: 
 /**
  * Turns the words found on the pages into samples like those of a filled-in template: the best few of every character, pair and short word
  * the app uses. `doubt`: pages whose text does not seem to belong to them.
- * `pen`: stroke width of the samples already there (template px). `id` keeps the names of two runs apart.
+ * `ownPen`: stroke width of the samples already there (template px); without any it is as thick beside the letters as on the pages. `id` keeps the names of two runs apart.
  */
-export function collect(words: Word[], prior: { pixels: Shapes; pen: Shapes }, pen = 4.5, id = Date.now().toString(36)): { found: Found[]; doubt: number[] } {
+export function collect(words: Word[], prior: { pixels: Shapes; pen: Shapes }, ownPen?: number, id = Date.now().toString(36)): { found: Found[]; doubt: number[] } {
   const flat = cutLetters(words.filter((w) => !w.ink), prior.pixels), penned = cutStrokes(words.filter((w) => w.ink), prior.pen), letters = [...flat.letters, ...penned.letters];
   const strips = new Map(flat.strips.map((s) => [s.word, s])), trails = new Map(penned.trails.map((t) => [t.word, t])), penOf = (w: Word) => (trails.get(w) ?? strips.get(w)!).pen;
   const cutOf = (w: Word, from: number, to: number): Cut => {
@@ -115,6 +115,8 @@ export function collect(words: Word[], prior: { pixels: Shapes; pen: Shapes }, p
   const usual = median([...small.values()].flat()) || 1;
   const sizeOf = (w: Word) => { const l = small.get(lineKey(w)) ?? [], m = l.length >= 6 ? median(l) : usual; return (Math.abs(m / usual - 1) > 0.12 ? m : usual) * w.xh; };
   const baseOf = (w: Word, x: number) => { const l = sits.get(lineKey(w)); return l && l.length >= 3 ? median([...l].sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x)).slice(0, 7).map((q) => q.b)) : w.xh / 2; };
+
+  const pen = ownPen ?? Math.max(3.5, Math.min(8, median(words.filter((w) => w.text.some(isLetter)).map((w) => (penOf(w) / sizeOf(w)) * xhPx)) || 4.5));
 
   const by = new Map<string, Piece[]>();
   for (const p of pieces) if (KEEP.has(p.key)) put(by, p.key, p);

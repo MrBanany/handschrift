@@ -113,14 +113,17 @@ export function widen(v: Variant, delta: number, dotGoal = 0): Variant {
     comps.forEach((c, id) => {
       const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
       if (bw > DOT || bh > DOT) return;
-      const d = Math.max(-(Math.min(bw, bh) - 4) / 2, -3, Math.min(2, (dotGoal - Math.sqrt(bw * bh)) / 2)); // never thinner than 4 px
+      let d = Math.max(-(Math.min(bw, bh) - 4) / 2, -3, Math.min(2, (dotGoal - Math.sqrt(bw * bh)) / 2)); // never thinner than 4 px
       if (Math.abs(d) < 0.3) return;
-      const x0 = Math.max(0, c.x0 - 4), y0 = Math.max(0, c.y0 - 4), x1 = Math.min(w - 1, c.x1 + 4), y1 = Math.min(h - 1, c.y1 + 4);
+      const x0 = Math.max(0, c.x0 - 6), y0 = Math.max(0, c.y0 - 6), x1 = Math.min(w - 1, c.x1 + 6), y1 = Math.min(h - 1, c.y1 + 6);
       const lw = x1 - x0 + 1, lh = y1 - y0 + 1, local = new Uint8Array(lw * lh);
       for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) local[y * lw + x] = labels[(y + y0) * w + x + x0] === id ? 1 : 0;
       fillHoles(local, lw, lh); // a hollow dot (a ring) would fall apart when shrunk
       if (local.reduce((n, b) => n + b, 0) < 0.55 * bw * bh) return; // a hook or curl, not a blob: leave it
       const sd = signedDist(local, lw, lh);
+      let gap = Infinity; // to the letter below: a dot that touches it is none any more
+      for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) { const l = labels[(y + y0) * w + x + x0]; if (l >= 0 && l !== id) gap = Math.min(gap, -sd[y * lw + x]); }
+      if (d > 0) d = Math.max(0, Math.min(d, gap - delta - 3));
       for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
         const l = labels[(y + y0) * w + x + x0];
         if (l < 0 || l === id) alpha[(y + y0) * w + x + x0] = soft(sd[y * lw + x], d);

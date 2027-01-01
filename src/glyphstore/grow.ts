@@ -8,7 +8,7 @@ import type { Anchor, Variant } from './types';
 
 // What the app makes up for a handwriting on request: characters it lacks (put together from its own ink where that works, else drawn
 // with its pen width, slant and height) and further samples of letters it has only one or two of. All of it is marked (isDerived),
-// steps back behind written samples (settle) and is stored like them, so it is in the backup. Letters a-z are never made up.
+// steps back behind written samples (settle) and is stored like them, so it is in the backup. Letters are never made up; only C O S V W X Z and c o s v w x z stand in for each other.
 
 type Pt = [number, number];
 interface Line { pts: Pt[]; w: number }
@@ -183,19 +183,20 @@ function accent(key: string, nr: number, base: Variant, strokes: Pt[][], low: bo
   return { ...meta, src: `derived:${key}:${nr}`, key, w: W, h: HH, alpha: out, baseline: baseline - Y, entry: moved(base.entry), exit: moved(base.exit) };
 }
 
-/** Another sample of a letter: its own centre line, bent softly as a whole (no two of a hand's letters are the same), written again. */
-export function vary(v: Variant, nr: number, h: Hand): Variant | null {
+/** key, size: written as its twin instead (z as Z), that much taller with the same pen (capitals grow less in width). Another sample of a letter: its own centre line, bent softly as a whole (no two of a hand's letters are the same), written again. */
+export function vary(v: Variant, nr: number, h: Hand, key = v.key, size = 1): Variant | null {
   const lines = centerlines(v.alpha, v.w, v.h, /^[a-hk-zA-Z0-9ß]$/.test(v.key));
   if (!lines.length) return null;
-  const rand = dice(`${v.key}+${nr}`), p = [0, 1, 2, 3].map(() => rand() * Math.PI), a = 0.04 * h.xh, cx = v.w / 2, B = v.baseline;
-  const lean = rand() * 0.05, sx = 1 + rand() * 0.045, sy = 1 + rand() * 0.035;
+  const rand = dice(`${key}+${nr}`), p = [0, 1, 2, 3].map(() => rand() * Math.PI), a = 0.04 * h.xh, cx = v.w / 2, B = v.baseline;
+  const lean = rand() * 0.05, sx = Math.sqrt(size) * (1 + rand() * 0.045), sy = size * (1 + rand() * 0.035);
   const move = ([x, y]: Pt): Pt => {
     const u = (x - cx) / h.xh, t = (y - B) / h.xh;
     return [cx + (x - cx) * sx + lean * (B - y) + a * (Math.sin(2.2 * t + p[0]) + 0.6 * Math.sin(3.1 * u + p[1])), B + (y - B) * sy + 0.7 * a * (Math.sin(2.4 * u + p[2]) + 0.5 * Math.sin(3.3 * t + p[3]))];
   };
   const ink = raster(lines.map((l) => ({ pts: fine(l.pts, 5).map(move), w: l.w * (1 + rand() * 0.04) })));
   const moved = (an: Anchor | null) => { if (!an) return null; const [x, y] = move([an.x, an.y]); return { ...an, x: x - ink.x0, y: y - ink.y0 }; };
-  const out: Variant = { src: `${MORE}${v.key}:${nr}`, key: v.key, w: ink.w, h: ink.h, alpha: ink.alpha, baseline: B - ink.y0, ...analyze(ink.alpha, ink.w, ink.h, B - ink.y0) };
+  const out: Variant = { src: key === v.key ? `${MORE}${key}:${nr}` : `derived:${key}:${nr}`, key, w: ink.w, h: ink.h, alpha: ink.alpha, baseline: B - ink.y0, ...analyze(ink.alpha, ink.w, ink.h, B - ink.y0) };
+  if (key !== v.key) return out; // its joins are those of a letter on its own
   if (v.connected !== undefined) out.connected = v.connected;
   if (v.scale !== undefined) out.scale = v.scale;
   if (v.cut) { out.cut = v.cut; if (v.cut.includes('l')) out.entry = moved(v.entry); if (v.cut.includes('r')) out.exit = moved(v.exit); }
@@ -203,6 +204,10 @@ export function vary(v: Variant, nr: number, h: Hand): Variant | null {
 }
 
 const ENOUGH = 3, PER_SIGN = 2;
+/** Same shape small and as a capital: each can stand in for the other. */
+const TWINS = 'cosvwxz';
+/** How far the ink reaches above the line (px). */
+const rise = (v: Variant) => v.baseline - Math.floor(v.alpha.findIndex((a) => a >= 128) / v.w);
 
 /** Everything that can be made for this handwriting. Written samples are only read; what comes back is new and marked (isDerived). own: further strokes, in the place of SIGNS and SYMBOLS; per: how many of each sign. */
 export function grow(have: Variant[], own: Record<string, Pt[][]> = {}, per = PER_SIGN): Variant[] {
@@ -213,6 +218,10 @@ export function grow(have: Variant[], own: Record<string, Pt[][]> = {}, per = PE
   const has = new Set([...real, ...out].map((v) => v.key));
   for (const [key, [on, stroke, low]] of Object.entries(ACCENTS)) {
     if (!has.has(key)) (by.get(on) ?? []).slice(0, PER_SIGN).forEach((b, n) => { const v = accent(key, n, b, [stroke], !!low, h); if (v) out.push(v); });
+  }
+  const capital = median(real.filter((v) => /^[A-Z]$/.test(v.key)).map(rise)) || 1.7 * h.xh;
+  for (const c of TWINS) for (const [key, from, tall] of [[c.toUpperCase(), c, capital], [c, c.toUpperCase(), h.xh]] as const) {
+    if (!has.has(key)) (by.get(from) ?? []).slice(0, ENOUGH).forEach((b, n) => { const v = rise(b) > 0 && vary(b, n, h, key, tall / rise(b)); if (v) out.push(v); });
   }
   for (const [key, strokes] of Object.entries({ ...SIGNS, ...SYMBOLS, ...own })) {
     if (has.has(key)) continue;

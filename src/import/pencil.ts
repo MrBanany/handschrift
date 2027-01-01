@@ -2,7 +2,7 @@ import { clearDraft, loadDraft, saveDraft } from '../glyphstore/db';
 import { GUIDES, MM, PAGE, QUICK_KEYS, TEMPLATE_PAGES, quickBoxes, type Box } from '../template/layout';
 import { pagesOf } from './load';
 import { drawGuides } from './guides';
-import { nameOf, restAfter } from './auto';
+import { nameOf, onlyTouched, restAfter } from './auto';
 
 /** A pen stroke in template pixels (MM px/mm): x, y, width per point. */
 type Stroke = number[];
@@ -78,8 +78,8 @@ export function setupPencil(onImport: (pages: AsyncIterable<{ img: ImageData }>)
   const keep = (p = page) => {
     saveDraft(p, strokes[p]).catch((e) => { if (!warned) toast(`Zwischenstand nicht gesichert: ${(e as Error).message}`); warned = true; });
   };
-  const filled = (b: Box) => strokes[b.page].some((s) => inside(b, s[0], s[1]));
   const inkOf = (b: Box) => strokes[b.page].filter((s) => inside(b, s[0], s[1]));
+  const filled = (b: Box) => { const ink = inkOf(b); return ink.length > 0 && !onlyTouched(b.key, ink); };
   /** Quick start: where the view begins on the template page (mm) and screen px per mm. */
   const view = { x: 0, y: 0, z: 1 };
 
@@ -227,7 +227,7 @@ export function setupPencil(onImport: (pages: AsyncIterable<{ img: ImageData }>)
     stay();
     if (drawing) return;
     const back = wroteAt < 0 ? at1 - 1 : wroteAt;
-    if (back >= 0 && quick.length && !filled(quick[at1]) && filled(quick[back])) return step(back); // it had already moved on: back to what was written last
+    if (back >= 0 && quick.length && !inkOf(quick[at1]).length && filled(quick[back])) return step(back); // it had already moved on: back to what was written last
     const b = quick[at1], i = strokes[page].map((s) => !b || inside(b, s[0], s[1])).lastIndexOf(true);
     if (i < 0) return;
     strokes[page].splice(i, 1);
@@ -274,10 +274,10 @@ export function setupPencil(onImport: (pages: AsyncIterable<{ img: ImageData }>)
   $('pencilDone').onclick = () => {
     stay();
     if (!strokes.some((s) => s.length)) { toast('Noch nichts geschrieben.'); return; }
-    const written = new Set(strokes.flatMap((ss, p) => ss.map((s) => boxAt(TEMPLATE_PAGES[p], s[0], s[1])?.key)));
-    const open = extra ? 0 : single.filter((b) => !written.has(b.key)).length;
+    const written = new Set(TEMPLATE_PAGES.flat().filter(filled).map((b) => b.key));
+    const gone = extra ? [] : single.filter((b) => !written.has(b.key)).map((b) => b.key), open = gone.length;
     if (!open) return takeOver();
-    $('pencilFewTitle').textContent = `${open === 1 ? 'Ein Zeichen fehlt' : `${open} von ${QUICK_KEYS.length} Zeichen fehlen`} noch`;
+    $('pencilFewTitle').textContent = open <= 8 ? `Es ${open === 1 ? 'fehlt' : 'fehlen'} noch: ${gone.join(' ')}` : `${open} von ${QUICK_KEYS.length} Zeichen fehlen noch`;
     $('pencilFew').hidden = false;
     $('pencilFewOn').focus();
   };

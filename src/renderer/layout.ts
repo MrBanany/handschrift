@@ -339,7 +339,9 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const entryA = s.cursive && !into ? inkAnchor(g, 'l') ?? g.entry : g.entry;
       // A stroke end found down in a descender (f, g, j) or up at an ascender would give a long slanted bridge, not a join.
       const near = (an: Anchor, gl: GlyphMeta) => an.y - gl.baseline < 0.35 * XH * MM && gl.baseline - an.y < 1.3 * XH * MM;
-      const join = !!(letters && exitA && entryA && near(exitA, prev!.g) && near(entryA, g)
+      // A stroke end found in the middle of a word part ("ung" at its n) is not where the pen comes in or leaves: joined there, the letters lay on top of each other.
+      const SIDE = 0.5 * XH * MM, atSide = s.cursive || (outOf || !exitA || prev!.g.w - exitA.x < SIDE) && (into || !entryA || entryA.x < SIDE);
+      const join = !!(letters && exitA && entryA && atSide && near(exitA, prev!.g) && near(entryA, g)
         && (s.cursive || exact || rand() < Math.min(1, pConnect(prev!.last, first) * (1 + 0.25 * h))));
       let tx: number, overlap = false;
       if (join) {

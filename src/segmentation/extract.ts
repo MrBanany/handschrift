@@ -6,6 +6,9 @@ import { apply, flatten, locate, lum, type Raster, type Transform } from './regi
 const INSET = 0.8; // mm, keeps the printed box border out of the crop
 const PAD = 2; // px around the trimmed ink
 
+/** A letter or digit no bigger than a dot is a slip of the pen or the hand, no sample: it has to count as missing. */
+export const isSpeck = (v: { key: string; w: number; h: number }) => /^[\p{L}\p{Nd}]/u.test(v.key) && Math.max(v.w, v.h) - 2 * PAD < 2 * MM;
+
 /** Ink opacity from luminance: guides (lum > 185) vanish, dark pen strokes become opaque. */
 const inkAlpha = (l: number) => Math.max(0, Math.min(255, ((180 - l) / 100) * 255));
 
@@ -35,6 +38,7 @@ export function extractBox(img: Raster, T: Transform, box: Box): Variant | null 
   x0 = Math.max(0, x0 - PAD); y0 = Math.max(0, y0 - PAD);
   x1 = Math.min(W - 1, x1 + PAD); y1 = Math.min(H - 1, y1 + PAD);
   const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  if (isSpeck({ key: box.key, w, h })) return null;
   const alpha = new Uint8Array(w * h);
   for (let j = 0; j < h; j++) alpha.set(a.subarray((j + y0) * W + x0, (j + y0) * W + x0 + w), j * w);
 

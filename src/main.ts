@@ -2,7 +2,7 @@ import './style.css';
 import { foreign, grow } from './glyphstore/grow';
 import { MORE, isDerived } from './scan/derive';
 import { removeMade } from './glyphstore/db';
-import { DEFAULT_SET, deleteSet, exportAll, exportBackup, freeName, importBackup, isDirty, listSets, loadSet, markDirty, markSaved, remove, renameSet, saveMany, staleSets } from './glyphstore/db';
+import { DEFAULT_SET, deleteSet, exportAll, exportBackup, freeName, importBackup, isDirty, listSets, loadSet as loadAll, markDirty, markSaved, remove, renameSet, saveMany, staleSets } from './glyphstore/db';
 import { penWidth } from './glyphstore/pen';
 import { DEFAULT_LETTER_GAP, lazy, merge, optimize, reviewKeys, type Decision, type Tuned } from './glyphstore/optimize';
 import { SAMPLE_SET, SAMPLE_VERSION, SAMPLES, isSample, sampleOf, sampleVariants } from './glyphstore/sample';
@@ -23,7 +23,7 @@ import { breather } from './breathe';
 import { openStart } from './start';
 import { drawPage, type Background, type DrawOpts } from './renderer/draw';
 import { DEFAULT_WORD_GAP, glyphAt, layout, profile, swapVariant, type Page, type Settings } from './renderer/layout';
-import { extractBox, extractPage } from './segmentation/extract';
+import { extractBox, extractPage, isSpeck } from './segmentation/extract';
 import { clean } from './renderer/clean';
 import { fromClipboard } from './renderer/paste';
 import { measureLines, mergeStyles, summarize, type LineMeasure, type TextStyle, WIDE } from './segmentation/style';
@@ -57,6 +57,8 @@ function toast(msg: string) {
 // ---------- handwriting sets ----------
 let sets: string[] = [];
 let active = localStorage.getItem('set') ?? '';
+/** Dots saved as letters before 2027-01-02 are left out here, so the letter counts as missing; the stored handwriting (backup, renaming) keeps them. */
+const loadSet = async (set: string) => (await loadAll(set)).filter((v) => !isSpeck(v));
 let raw: Variant[] = []; // active set as imported
 let tuned: Tuned = { variants: [], excluded: new Set(), letterGap: null };
 let bySrc = new Map<string, Variant>();
@@ -643,17 +645,20 @@ const nothingYet = () => {
   if (why) toast(why);
   return !!why;
 };
+let missOut: string[] = []; // what the picture or PDF made last lacks: red boxes there, which nobody should find only at school
+const missHint = () => (missOut.length ? `Achtung, rot im Blatt: ${missOut.slice(0, 8).join(' ')}${missOut.length > 8 ? ' …' : ''} ${missOut.length === 1 ? 'fehlt' : 'fehlen'} noch in deiner Handschrift. ` : '');
 let refused = 0; // share sheets that did not open in a row: the next tap saves the file instead of asking again
 let noShare = false; // this browser refused a finished file right after a tap: it has no share sheet, so files are saved
-async function shareAs(kind: 'pdf' | 'gn', make: () => Promise<File[]>) {
+async function shareAs(kind: 'pdf' | 'gn' | 'bild', make: () => Promise<File[]>) {
   if (making || nothingYet()) return;
   remember();
-  const btn = $(kind === 'gn' ? 'shareGn' : 'share');
+  const btn = $({ gn: 'shareGn', pdf: 'share', bild: 'copy' }[kind]);
   const done = (files: File[], shared: boolean, before = '') => {
-    countExport(kind === 'gn' ? 'goodnotes' : 'pdf', exportPages);
+    countExport(kind === 'gn' ? 'goodnotes' : kind, exportPages);
     const what = files.length === 1 ? `„${files[0].name}“` : `${files.length} Dateien`;
     if (shared && kind === 'gn' && gnNote) return; // the tip about this file stays readable
-    toast(shared ? 'Übergeben. Das Blatt steht hier im Verlauf, falls du es noch einmal brauchst.'
+    if (kind !== 'gn') before += missHint();
+    toast(shared ? `${before}Übergeben. Das Blatt steht hier im Verlauf, falls du es noch einmal brauchst.`
       : `${before}${what} gespeichert, zu finden bei deinen Downloads.${kind === 'gn' ? ' GoodNotes öffnet die Datei.' : ''}`);
   };
   const fresh = ready?.kind !== kind;
@@ -686,8 +691,8 @@ function gnSetup(s: Settings, background: Background) {
   return { paper, fit, size, set: { ...s, pageW: size.w, pageH: size.h, margin: fit.margin, lineH: fit.lineH } };
 }
 $('share').onclick = () => shareAs('pdf', async () => {
-  const { pages, draw } = renderAll(EXPORT_PX_PER_MM, 'page');
-  exportPages = pages.length;
+  const { pages, draw, missing } = renderAll(EXPORT_PX_PER_MM, 'page');
+  exportPages = pages.length; missOut = [...missing];
   const { w, h } = pageSize();
   return [new File([await toPdf(pages.length, draw, w, h)], `${fileName(exportText().text)}.pdf`, { type: 'application/pdf' })];
 });
@@ -722,14 +727,15 @@ $('copy').onclick = () => {
   let more = false;
   // Clipboard call must happen inside the tap; the rendering runs inside the promise it waits for.
   const blob = Promise.resolve().then(() => {
-    const { pages, draw } = renderAll(EXPORT_PX_PER_MM, 'clip');
-    more = pages.length > 1;
+    const { pages, draw, missing } = renderAll(EXPORT_PX_PER_MM, 'clip');
+    more = pages.length > 1; missOut = [...missing];
     const first = draw(0); // only page 1 goes onto the clipboard
     return toPng(first).finally(() => { first.width = 0; });
   });
   copyPng(blob).then(
-    () => { countExport('bild', 1); toast(more ? 'Seite 1 kopiert – für längere Texte „PDF“ nutzen.' : 'Kopiert – in GoodNotes auf die Seite tippen → Einsetzen.'); },
-    (e) => toast(`Kopieren nicht möglich: ${e.message}`),
+    () => { countExport('bild', 1); toast(missHint() + (more ? 'Seite 1 kopiert – für längere Texte „PDF“ nutzen.' : 'Kopiert – in GoodNotes auf die Seite tippen → Einsetzen.')); },
+    // not allowed or not possible here: the share sheet has its own "Kopieren"; where there is none the picture is saved
+    () => { exportPages = 1; void shareAs('bild', async () => [new File([await blob], `${fileName(exportText().text)}.png`, { type: 'image/png' })]); },
   );
 };
 
@@ -1470,7 +1476,7 @@ $('howtoTour').onclick = $('introTour').onclick = () => { count('kurz-video', 'K
 function openSetup() {
   const own = sets.some((n) => !isSample(n)), mine = active && !isSample(active), open = mine ? openBasics() : 0, miss = mine ? missingKeys().length : 0;
   $('setup1').textContent = !own ? 'noch offen' : open ? 'angefangen' : 'erledigt';
-  $('setup2').textContent = !own ? '' : open ? `${open} von ${QUICK_KEYS.length} fehlen noch` : miss ? `Buchstaben und Ziffern sind da, ${miss} Sonderzeichen fehlen` : 'alles da';
+  $('setup2').textContent = !own ? '' : open ? open <= 8 ? `Es ${open === 1 ? 'fehlt' : 'fehlen'} noch: ${quickBoxes(new Set(raw.map((v) => v.key))).map((b) => b.key).join(' ')}` : `${open} von ${QUICK_KEYS.length} fehlen noch` : miss ? `Buchstaben und Ziffern sind da, ${miss} Sonderzeichen fehlen` : 'alles da';
   $('setupPencil').classList.toggle('primary', !own || open > 0); // the next step is the blue one
   $('setupWrite').classList.toggle('primary', own && !open);
   $('setup').hidden = false;

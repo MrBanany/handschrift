@@ -17,5 +17,5 @@ export async function shareFiles(files: File[]) {
   return can; // false: saved as a download
 }
 
-/** Safari needs the ClipboardItem created synchronously inside the tap, with a pending blob. */
-export const copyPng = (blob: Promise<Blob>) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+/** Safari needs the ClipboardItem created synchronously inside the tap, with a pending blob. async: a browser without it rejects instead of throwing. */
+export const copyPng = async (blob: Promise<Blob>) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);

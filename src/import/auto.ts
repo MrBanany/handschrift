@@ -6,13 +6,17 @@ const PARTS: Record<string, number> = { i: 2, j: 2, ä: 3, ö: 3, ü: 3, Ä: 3, 
 const OFTEN_TWO = 'tfxkzABDEFGHIJKMNPQRTXYZ457';
 const PAUSE = 1000, LONG = 2200;
 
+/** A mere touch of the pen or the hand in the box of a letter or digit: no character. */
+export function onlyTouched(key: string, strokes: number[][]): boolean {
+  if (!/[\p{L}\p{N}]/u.test(key)) return false;
+  const span = (o: number) => { const v = strokes.flatMap((s) => s.filter((_, i) => i % 3 === o)); return Math.max(...v) - Math.min(...v); };
+  return Math.max(span(0), span(1)) < 2 * MM;
+}
+
 /** How long the pen must rest before the next character comes by itself, in ms; 0 = not yet finished, wait for "Weiter". */
 export function restAfter(key: string, strokes: number[][]): number {
   if (strokes.length < (PARTS[key] ?? 1)) return 0;
-  if (/[\p{L}\p{N}]/u.test(key)) { // a mere touch of the pen or the hand is no letter
-    const span = (o: number) => { const v = strokes.flatMap((s) => s.filter((_, i) => i % 3 === o)); return Math.max(...v) - Math.min(...v); };
-    if (Math.max(span(0), span(1)) < 2 * MM) return 0;
-  }
+  if (onlyTouched(key, strokes)) return 0;
   return strokes.length === 1 && OFTEN_TWO.includes(key) ? LONG : PAUSE;
 }
 

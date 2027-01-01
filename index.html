@@ -104,8 +104,10 @@
         </div>
         <p class="muted small">Gib deiner Handschrift oben einen Namen. Dann tippe auf „Hier in der App ausfüllen“ und schreib jedes Zeichen einmal, mit Stift oder Finger. Du kannst jederzeit aufhören und später weitermachen. Danach gibt es dort noch mehr Kästchen: Mehr Varianten machen die Schrift natürlicher. Gleicher Name wie vorher? Dann kommen die neuen Zeichen dazu.</p>
         <h3 class="or">Oder aus Notizen, die du schon hast</h3>
-        <p class="muted small">Du hast schon vollgeschriebene Seiten in GoodNotes? Dann holt sich die App deine Buchstaben daraus. Eine KI schreibt die Seite ab, die App schneidet aus. Nur was fehlt, schreibst du noch selbst.</p>
-        <div class="row"><button id="scanOpen">Aus GoodNotes-Notizen übernehmen</button></div>
+        <button id="scanOpen" type="button" class="scan-entry">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6" /><path d="M8 8h8M8 12h4" /><path d="M14 17.5h7M18 14l3.5 3.5L18 21" /></svg>
+          <span><b>Aus GoodNotes-Notizen übernehmen</b><span id="scanHint" class="muted small">Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast.</span></span>
+        </button>
         <h3 class="or">Oder über GoodNotes</h3>
         <p class="muted small">Für alle, die lieber in GoodNotes schreiben. Das Ergebnis ist dasselbe.</p>
         <ol class="steps">
@@ -286,32 +288,59 @@
     </div>
   </div>
 
-  <!-- letters from notes that are already written: pages + the AI's transcript (src/scan/) -->
+  <!-- letters from notes that are already written: pages + the AI's transcript (src/scan/). Three steps, one open at a time; then the work, then the letters -->
   <div id="scan" class="overlay" hidden>
-    <div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
-      <header class="sheet-head"><strong id="scanTitle">Aus Notizen übernehmen</strong><button id="scanClose">Schließen</button></header>
-      <div id="scanSteps">
-        <p class="muted small">Die Buchstaben kommen zu „<span id="scanName"></span>“. Am besten sind 1 bis 3 Seiten mit viel normalem Text.</p>
-        <ol class="steps">
-          <li><b>Seiten wählen.</b> In GoodNotes: Teilen → Exportieren → PDF. Dann hier auswählen.
-            <div class="row"><label class="button">PDF auswählen<input id="scanPages" type="file" accept="application/pdf,image/png,image/jpeg" multiple hidden /></label></div>
-            <p id="scanFiles" class="muted small"></p></li>
-          <li><b>KI abschreiben lassen.</b> Füge den Prompt in ChatGPT, Gemini oder Claude ein, häng dieselbe PDF an und schick beides ab.
-            <div class="row"><button id="scanPrompt">Prompt kopieren</button></div>
-            <p class="muted small">Die PDF geht dabei an den Anbieter der KI. Nimm keine Seiten mit privaten Dingen. Kann die KI die PDF nicht lesen, exportiere die Seiten als Bild.</p></li>
-          <li><b>Antwort einfügen.</b> Kopiere die ganze Antwort der KI oder lade ihre Datei.
-            <div class="row"><button id="scanPaste">Antwort einfügen</button><label class="button">Datei laden<input id="scanFile" type="file" accept=".txt,.md,.json,text/plain,text/markdown,application/json" hidden /></label></div>
-            <textarea id="scanText" rows="5" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Antwort der KI" placeholder="SEITE 1&#10;1| erste Zeile&#10;2| zweite Zeile"></textarea>
-            <p id="scanState" class="note info" role="status" hidden></p></li>
-        </ol>
-        <button id="scanGo" class="primary">Buchstaben ausschneiden</button>
+    <div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="scanTitle" tabindex="-1">
+      <header class="sheet-head"><span><strong id="scanTitle">Aus Notizen übernehmen</strong><span id="scanName" class="muted small"></span></span><button id="scanClose">Schließen</button></header>
+      <ol id="scanSteps" class="scan-steps">
+        <li id="scanStep1">
+          <button type="button" class="scan-head" aria-controls="scanBody1"><i aria-hidden="true"></i><span><b>PDF wählen</b><small id="scanFiles"></small></span><img id="scanThumb" alt="" hidden /><em>Ändern</em></button>
+          <div id="scanBody1" class="scan-body">
+            <p>Exportiere in GoodNotes 1 bis 3 volle Seiten als PDF.</p>
+            <p id="scanFileError" class="note warn" role="alert" hidden></p>
+            <label class="button primary">PDF auswählen<input id="scanPages" type="file" accept="application/pdf,image/png,image/jpeg" multiple /></label>
+          </div>
+        </li>
+        <li id="scanStep2">
+          <button type="button" class="scan-head" aria-controls="scanBody2"><i aria-hidden="true"></i><span><b>An eine KI schicken</b><small id="scanSent"></small></span><em>Nochmal</em></button>
+          <div id="scanBody2" class="scan-body">
+            <p id="scanMany" class="note info" hidden></p>
+            <p id="scanHow"></p>
+            <button id="scanShare" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4" /><path d="M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1" /></svg>An KI-App senden</button>
+            <button id="scanPrompt" class="primary">Prompt kopieren</button>
+            <p class="muted small">Die PDF geht an den Anbieter der KI, nimm also keine privaten Seiten.</p>
+            <div class="scan-quiet"><button id="scanManual" class="link">Klappt nicht? Prompt selbst einfügen</button></div>
+          </div>
+        </li>
+        <li id="scanStep3">
+          <button type="button" class="scan-head" aria-controls="scanBody3"><i aria-hidden="true"></i><span><b>Antwort einfügen</b></span></button>
+          <div id="scanBody3" class="scan-body">
+            <p id="scanNext"></p>
+            <button id="scanPaste" class="primary">Antwort einfügen</button>
+            <div id="scanState" class="note" role="status" hidden></div>
+            <button id="scanGo" hidden></button>
+            <details id="scanOther">
+              <summary>Klappt nicht?</summary>
+              <textarea id="scanText" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Antwort der KI" placeholder="Hier hineintippen und „Einsetzen“ wählen"></textarea>
+              <div class="scan-quiet"><label class="button">Textdatei der KI laden<input id="scanFile" type="file" accept=".txt,.md,.json,text/plain,text/markdown,application/json" /></label></div>
+            </details>
+          </div>
+        </li>
+      </ol>
+      <div id="scanWork" class="scan-work" hidden>
+        <div class="scan-page"><img id="scanPage" alt="" /><i></i></div>
+        <p><b id="scanSay" role="status"></b><span id="scanRead" class="muted small"></span></p>
       </div>
       <div id="scanResult" hidden>
         <div id="scanNotes"></div>
-        <p><b id="scanSum" role="status"></b> Tippe an, was nicht passt. Durchgestrichene Proben werden nicht übernommen.</p>
-        <p id="scanMiss" class="muted small"></p>
-        <div id="scanGrid" class="group"></div>
-        <footer class="scan-foot"><button id="scanBack">Zurück</button><button id="scanSave" class="primary">Übernehmen</button></footer>
+        <figure id="scanSample" class="scan-sample" hidden></figure>
+        <div class="scan-sum">
+          <b id="scanSum" role="status"></b>
+          <progress id="scanBar" max="1" value="0" aria-labelledby="scanSum"></progress>
+          <p id="scanMiss" class="muted small"></p>
+        </div>
+        <div id="scanGrid"></div>
+        <footer class="scan-foot"><button id="scanBack">Zurück</button><button id="scanSave" class="primary"></button></footer>
       </div>
     </div>
   </div>

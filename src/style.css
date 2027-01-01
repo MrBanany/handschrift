@@ -170,20 +170,113 @@ details > * + * { margin-top: 10px; }
 .hint { margin: -6px 0 0; }
 
 /* letters from notes: src/scan/ui.ts */
-#scan .sheet { padding-bottom: 0; }
-#scan button:disabled { opacity: .45; cursor: default; }
-.scan .sheet-head { grid-template-columns: 1fr auto; }
-.scan .sheet-head strong { text-align: left; font-size: 18px; }
-.scan p { margin: 0; }
-#scanSteps, #scanResult { display: flex; flex-direction: column; gap: 14px; }
-#scanSteps { padding-bottom: 16px; }
-#scanSteps[hidden], #scanResult[hidden] { display: none; }
-.scan .steps li > * + * { margin-top: 8px; }
-.scan .steps .row { margin-top: 8px; }
-.scan textarea { min-height: 120px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; margin-top: 8px; }
+.scan-entry { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 14px; width: 100%; padding: 14px; text-align: left; white-space: normal; border-radius: 14px; }
+.scan-entry svg { width: 26px; height: 26px; padding: 10px; box-sizing: content-box; border-radius: 12px; background: var(--accent-soft); color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.scan-entry b, .scan-entry .small { display: block; }
+.scan-entry .small { margin-top: 2px; line-height: 1.45; }
+#scan .sheet { max-width: 560px; padding-bottom: 0; outline: none; }
+#scan .sheet.wide { max-width: 900px; }
+.scan p, .scan h3 { margin: 0; }
+.scan p { text-wrap: pretty; }
+#scan .sheet-head { grid-template-columns: 1fr auto; align-items: start; }
+.scan .sheet-head strong { display: block; text-align: left; font-size: 20px; line-height: 1.3; letter-spacing: -.01em; }
+#scan .sheet-head button, #scan .link, #scan summary { min-height: var(--touch); }
+#scan button:disabled { cursor: default; }
+#scan .link:hover, #scan .scan-head:hover { background: none; }
+.scan .button input { position: absolute; width: 1px; height: 1px; opacity: 0; } /* not hidden: a keyboard has to reach it */
+.scan .button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* the three steps: the next one open, those done as one line with a check mark */
+.scan-steps { list-style: none; counter-reset: scan; margin: 0; padding: 0 0 24px; }
+.scan-steps li { counter-increment: scan; position: relative; }
+.scan-steps li:not(:last-child)::after { content: ''; position: absolute; left: 15px; top: 42px; bottom: -6px; width: 2px; border-radius: 1px; background: var(--line); }
+#scan .scan-head { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 52px; padding: 4px 0; border: 0; border-radius: 10px; background: none; text-align: left; white-space: normal; transform: none; opacity: 1; }
+.scan-head i { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 600; font-size: 14px; color: var(--muted); box-shadow: inset 0 0 0 1.5px var(--line); }
+.scan-head i::before { content: counter(scan); }
+.scan-head span { flex: 1; min-width: 0; line-height: 1.35; }
+.scan-head b { font-weight: 600; }
+.scan-head small { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-head small:empty, .scan-head em { display: none; }
+.scan-head em { font-style: normal; font-size: 14px; color: var(--accent); }
+.scan-head img { width: 32px; height: 42px; object-fit: cover; object-position: top; border-radius: 4px; background: #fff; box-shadow: 0 0 0 1px var(--line), 0 2px 6px rgba(0,0,0,.14); }
+.scan-steps .later .scan-head { color: var(--muted); }
+.scan-steps .later b { font-weight: 500; }
+.scan-steps .now > .scan-head { cursor: default; }
+.scan-steps .now > .scan-head i { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.scan-steps .now > .scan-head b { font-size: 17px; }
+.scan-steps .done > .scan-head i { background: var(--accent-soft); box-shadow: none; }
+.scan-steps .done > .scan-head i::before { content: ''; width: 7px; height: 12px; margin-top: -3px; border: solid var(--accent); border-width: 0 2.2px 2.2px 0; transform: rotate(45deg); }
+.scan-steps .done em { display: block; }
+.scan-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 20px 44px; }
+.scan-steps li:not(.now) .scan-body { display: none; }
+.scan-body > .primary, .scan-body > button:not(.link) { min-height: 50px; font-size: 16px; }
+.scan-body svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.scan-quiet { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.scan-quiet .link { padding: 0; }
+.scan-body > .scan-quiet { margin-top: -6px; }
+.scan summary { color: var(--accent); justify-content: flex-start; gap: 8px; }
+.scan textarea { min-height: 96px; }
+.scan details .scan-quiet { margin: 10px 0; }
+.scan .note { font-size: 14px; line-height: 1.5; }
+/* while the letters are cut out. Only transforms move: they keep going while the page itself is busy */
+.scan-work { display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 12px 0 36px; text-align: center; }
+.scan-page { position: relative; width: 190px; aspect-ratio: 210 / 297; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0,0,0,.16); }
+.scan-page img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.scan-page img:not([src]) { visibility: hidden; }
+.scan-page i { position: absolute; inset: 0; border-bottom: 2px solid #3550c8; background: linear-gradient(transparent 62%, rgba(53,80,200,.2)); transform: translateY(-100%); animation: scan-sweep 2.4s cubic-bezier(.45,0,.55,1) infinite alternate; will-change: transform; }
+@keyframes scan-sweep { from { transform: translateY(-96%); } to { transform: translateY(0); } }
+.scan-work b, .scan-work .small { display: block; }
+.scan-work .small { max-width: 380px; margin-top: 4px; text-wrap: balance; }
+/* looking through the letters */
+#scanResult { display: flex; flex-direction: column; gap: 18px; }
 #scanNotes { display: flex; flex-direction: column; gap: 8px; }
-#scanNotes:empty, #scanFiles:empty { display: none; }
-.scan-foot { position: sticky; bottom: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px; margin: 0 -16px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--line); }
+#scanNotes:empty { display: none; }
+.scan-sample { margin: 0; }
+.scan-sample canvas { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
+.scan-sample figcaption, .scan h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+.scan-sum { display: flex; flex-direction: column; gap: 8px; }
+.scan-sum > b { font-size: 17px; }
+.scan-sum progress { appearance: none; -webkit-appearance: none; width: 100%; height: 8px; border: 0; border-radius: 4px; overflow: hidden; background: var(--raised); }
+.scan-sum progress::-webkit-progress-bar { background: var(--raised); }
+.scan-sum progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; transition: width .3s; }
+.scan-sum progress::-moz-progress-bar { background: var(--accent); }
+#scanMiss { letter-spacing: .02em; }
+#scanGrid { display: flex; flex-direction: column; gap: 20px; padding-bottom: 8px; }
+.scan-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 8px; align-items: start; }
+.scan-keys.short { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
+.scan-key { display: grid; grid-template-columns: 36px 1fr; align-items: center; }
+.scan-key > b { font-size: 19px; font-weight: 600; text-align: center; padding-right: 8px; }
+.short .scan-key { grid-template-columns: 54px 1fr; }
+.short .scan-key > b { font-size: 16px; }
+/* each character on its own strip of ruled paper; --row: height of a sample, its line is 56 px down (ui.ts picture); --w: its width */
+.scan-strip { --row: 91px; display: flex; flex-wrap: wrap; min-height: var(--row); border-radius: 10px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line);
+  background: linear-gradient(transparent 56px, #a9c3e0 56px 57px, transparent 57px) 0 0 / 100% var(--row) var(--paper); }
+#scan .scan-hit { position: relative; display: flex; flex: 1 1 auto; min-width: max(46px, calc(var(--w) + 4px)); max-width: max(72px, calc(var(--w) + 10px)); justify-content: center; align-items: flex-start; height: var(--row); min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; transform: none; }
+.scan-hit canvas { display: block; flex: none; transition: opacity .15s; }
+/* left out: pale, struck through, on hatched ground */
+#scan .scan-hit[aria-pressed=false] { background: repeating-linear-gradient(-45deg, rgba(60,55,40,.1) 0 1px, transparent 1px 6px); }
+.scan-hit[aria-pressed=false] canvas { opacity: .28; }
+.scan-hit[aria-pressed=false]::after { content: ''; position: absolute; left: 7px; right: 7px; top: 44px; border-top: 2px solid #b4453a; transform: rotate(-32deg); }
+/* the few to look at: nothing is taken yet, a tap picks one (empty ring, then a check mark) */
+.scan-ask { padding: 14px; border-radius: 14px; background: var(--accent-soft); }
+#scan .scan-ask h3 { font-size: 17px; color: var(--text); margin-bottom: 2px; }
+.scan-ask p { margin-bottom: 10px; }
+#scan .scan-ask .link { padding: 0; margin-top: 6px; }
+.scan-ask .scan-keys { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.scan-ask .scan-key { grid-template-columns: auto auto; }
+.scan-ask .scan-strip { --row: 120px; flex-wrap: nowrap; }
+#scan .scan-ask .scan-hit { min-width: max(56px, calc(var(--w) + 14px)); }
+#scan .scan-ask .scan-hit { background: none; }
+.scan-ask .scan-hit[aria-pressed=false] canvas { opacity: 1; }
+.scan-ask .scan-hit[aria-pressed=false]::after { content: none; }
+.scan-ask .scan-hit i { position: absolute; left: 50%; bottom: 7px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px #a5a296; }
+.scan-ask .scan-hit[aria-pressed=true] i { background: #3550c8; box-shadow: none; }
+.scan-ask .scan-hit[aria-pressed=true] i::before { content: ''; position: absolute; left: 7px; top: 3.5px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.scan-tip { font-size: 14px; }
+.scan-tip + section { margin-top: -6px; }
+.scan-foot { position: sticky; bottom: 0; z-index: 1; display: grid; grid-template-columns: auto 1fr; gap: 8px; margin: 0 -20px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); }
+.scan-foot .primary { min-height: 50px; font-size: 16px; white-space: normal; line-height: 1.25; }
+.scan-foot .primary:disabled { background: var(--raised); color: var(--muted); border-color: var(--line); }
+@media (prefers-reduced-motion: reduce) { .scan-page i { animation: none; transform: none; } .scan-sum progress::-webkit-progress-value { transition: none; } }
 
 /* light theme: same layout, swapped palette */
 :root[data-theme=light] {

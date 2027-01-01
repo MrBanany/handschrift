@@ -55,12 +55,15 @@ export function penWidth(v: Variant): number {
     }
     if (c >= 0) ink[c] += v.alpha[y * w + x] / 255;
   }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (!sk[y * w + x]) continue;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const nx = x + dx, ny = y + dy;
-      if ((dx || dy) && nx >= 0 && ny >= 0 && nx < w && ny < h && sk[ny * w + nx]) len[labels[y * w + x]] += Math.hypot(dx, dy) / 2;
-    }
+  // On slanted lines the centre line has steps: without their corners every pixel has just its two neighbours, and the links between them add up to the length.
+  const on = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? sk[y * w + x] : 0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (on(x, y)) {
+    const l = on(x - 1, y), r = on(x + 1, y), u = on(x, y - 1), d = on(x, y + 1);
+    if (l + r === 1 && u + d === 1 && !on(x + (l ? 1 : -1), y + (u ? 1 : -1))) sk[y * w + x] = 0;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (on(x, y)) {
+    const r = on(x + 1, y), l = on(x - 1, y), d = on(x, y + 1); // every link once
+    len[labels[y * w + x]] += r + d + Math.SQRT2 * ((on(x + 1, y + 1) && !r && !d ? 1 : 0) + (on(x - 1, y + 1) && !l && !d ? 1 : 0));
   }
   let L = 0, A = 0;
   comps.forEach((_, c) => { if (len[c] >= 10) { L += len[c]; A += ink[c]; } });

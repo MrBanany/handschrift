@@ -1,29 +1,26 @@
 /**
- * For ChatGPT, Gemini or Claude, sent together with the GoodNotes pages. The AI only reads; the app cuts the letters out itself and
- * needs to know exactly what stands in which line (see scan/transcript.ts for what is understood, scan/letters.ts for what it is used for).
+ * For ChatGPT, Gemini or Claude, sent together with the GoodNotes pages, often as the only message of the chat (share sheet). The AI only reads; the
+ * app cuts the letters out itself and needs to know exactly what stands in which line (scan/transcript.ts reads the answer, scan/page.ts uses it).
+ * Two columns are read straight across because page.ts looks for the words line by line over the whole width: transcribed one column after the
+ * other, it found 10 of 42 words of a test page, straight across all 42. OCR is ruled out but not Python: some chatbots need it to see a PDF as pictures.
+ * The last line also marks the end of the prompt for transcript.ts.
  */
-export const SCAN_PROMPT = `Im Anhang sind Seiten mit meiner Handschrift. Schreib sie Zeile für Zeile genau ab. Ein Programm schneidet danach mit deiner Abschrift meine Buchstaben aus dem Bild aus. Dafür muss jedes Zeichen stimmen und jede Zeile so enden wie auf dem Blatt. Der Inhalt ist egal.
+export const SCAN_PROMPT = `Schreib meine eigene Handschrift auf den angehängten Seiten genau ab, Zeile für Zeile. Ein Programm schneidet damit meine Buchstaben aus dem Bild aus. Es zählen jeder Buchstabe, die Reihenfolge der Wörter und jede Zeile, nicht der Inhalt. Fang sofort an, ohne Rückfrage.
 
-SO LIEST DU
-- Lies die Seiten selbst als Bild. Benutze kein Programm, kein Python und keine Texterkennung (OCR).
-- Geh jede Seite von oben nach unten durch, jede Zeile von links nach rechts.
-- Lass keine geschriebene Zeile aus, auch keine Überschrift und keine kurze Zeile.
+LESEN
+- Sieh dir jede Seite selbst als Bild an. Nimm keine Texterkennung (OCR) und keinen versteckten Text aus der Datei.
+- Von oben nach unten, jede Zeile vom linken bis zum rechten Rand. Zwei Spalten nebeneinander: Was auf gleicher Höhe steht, kommt in eine Zeile, links zuerst.
+- Keine Zeile auslassen, auch keine Überschrift, keine kurze Zeile und nichts in der Mitte. Keine Zeile dazuerfinden.
+- Nur Handschrift. Gedrucktes, Getipptes, Zeichnungen, Diagramme und Tabellen samt Beschriftung weglassen.
 
-REGELN FÜR DIE ABSCHRIFT
-- Eine Zeile auf dem Blatt = eine Zeile bei dir. Nie zwei Zeilen zusammenziehen, nie eine Zeile aufteilen.
-- Wort am Zeilenende getrennt? Auch trennen: "Zell-" und in der nächsten Zeile "atmung".
-- Schreib ab, was wirklich dasteht: Rechtschreibfehler, fehlende Satzzeichen, Abkürzungen ("u.", "z. B.") und Groß- und Kleinschreibung genau so lassen. Nichts verbessern, nichts ergänzen, nichts übersetzen.
-- Aufzählungszeichen und Pfeile mitschreiben, so wie sie aussehen: - • * →
-- Hochgestelltes und Tiefgestelltes als Zeichen: m², CO₂.
-- Keine Formatierung: kein Fett, kein LaTeX, keine Tabellen, keine eigenen Kommentare.
+ABSCHREIBEN
+- Buchstabe für Buchstabe, auch mit Fehlern: Steht da "nähmlich", schreib "nähmlich". Nichts verbessern, ergänzen oder ausschreiben. Abkürzungen, Satzzeichen, Groß- und Kleinschreibung, ss und ß bleiben wie auf dem Blatt.
+- Eine Zeile auf dem Blatt = eine Zeile bei dir. Getrennte Wörter bleiben getrennt: "Zell-", nächste Zeile "atmung".
+- Zeichen so, wie sie aussehen: - • * → + =, hoch und tief wie in m² und CO₂. Kein Fett, kein LaTeX, keine Kommentare.
+- Kein Wort auslassen. Statt eines unlesbaren Wortes: [?]. Statt Durchgestrichenem, Gekritzel, einem Bruch oder einer kleinen Zeichnung in der Zeile: [-]. Immer ein Platzhalter pro Wort.
 
-PLATZHALTER (immer einer pro Wort)
-- [?] für ein Wort, bei dem du nicht ganz sicher bist. Lieber [?] als raten: Ein falsches Wort schadet, ein fehlendes nicht.
-- [-] für alles, was Tinte ist, aber kein normales Wort: Durchgestrichenes, Gekritzel, Brüche, Wurzeln, kleine Zeichnungen in der Zeile.
-- Zeichnungen, Diagramme und Tabellen zwischen den Zeilen samt ihrer Beschriftung ganz weglassen, ebenso gedruckten Text.
-
-FORMAT
-Antworte nur mit einem einzigen Codeblock, ohne Text davor oder danach. Genau so aufgebaut:
+ANTWORT
+Nur ein einziger Codeblock direkt im Chat, ohne Text davor oder danach, nicht als Datei oder Canvas. Genau so aufgebaut:
 \`\`\`
 HANDSCHRIFT 1
 SEITE 1
@@ -33,9 +30,9 @@ SEITE 2
 1| erste Zeile der zweiten Seite
 ENDE
 \`\`\`
-- SEITE ist die Nummer der Seite in der Datei, von 1 an gezählt (bei mehreren Bildern: das wievielte Bild). Seiten ohne Handschrift weglassen, aber mitzählen.
-- Vor jeder Zeile steht ihre Nummer und ein senkrechter Strich. Auf jeder Seite beginnt die Zählung bei 1.
-- ENDE kommt erst nach der letzten Zeile der letzten Seite. Reicht der Platz nicht, hör nach einer ganzen Zeile auf. Schreibe ich "weiter", machst du im gleichen Format mit der nächsten Zeile weiter.
-- Schreibe ich "Datei", gib mir genau diesen Inhalt als Textdatei handschrift.txt zum Herunterladen.
+- SEITE: die wievielte Seite der Datei oder das wievielte Bild, nicht die Seitenzahl auf dem Blatt. Seiten ohne Handschrift weglassen, aber mitzählen.
+- Auf jeder Seite beginnen die Zeilennummern wieder bei 1.
+- ENDE kommt nur nach der letzten Zeile der letzten Seite. Reicht der Platz nicht, kürz nichts, sondern hör nach einer ganzen Zeile auf. Schreibe ich "weiter", geht es im gleichen Format mit SEITE und der nächsten Zeilennummer weiter.
+- Siehst du die Seiten nicht als Bild, antworte nur: "Ich sehe die Seiten nicht."
 
-Prüfe vor dem Antworten jede Zeile noch einmal gegen das Bild: gleiches erstes Wort, gleiches letztes Wort, nichts verbessert.`;
+Vergleiche vor dem Antworten jede Zeile noch einmal mit dem Bild: jeder Buchstabe, jedes Wort, keine Zeile zu viel oder zu wenig.`;

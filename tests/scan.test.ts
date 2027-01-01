@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { penWidth } from '../src/glyphstore/pen';
 import { exportBackup, importBackup, loadSet, saveMany } from '../src/glyphstore/db';
 import { layout, profile, type Settings } from '../src/renderer/layout';
 import { collect, type Found } from '../src/scan/collect';
 import { shapeOf, type Shapes } from '../src/scan/letters';
 import { cutPage } from '../src/scan/page';
+import { cutStrokes, linesOf } from '../src/scan/strokes';
 import { SCAN_PROMPT } from '../src/scan/prompt';
 import { countWords, parseTranscript, words } from '../src/scan/transcript';
 import { Painter, type Pt } from './synthetic';
@@ -71,7 +73,7 @@ describe('Buchstaben aus einer Seite schneiden', () => {
     const cut = cutPage(page, S, LINES.map(words));
     count = cut.words.length;
     expect([...cut.words].sort((a, b) => a.nr - b.nr).map((w) => w.text.join(''))).toEqual(LINES.join(' ').split(' '));
-    found = collect(cut.words, new Map(), 4.5, 't').found;
+    found = collect(cut.words, { pixels: new Map(), pen: new Map() }, 4.5, 't').found;
   });
   const of = (k: string) => found.filter((f) => f.v.key === k).map((f) => f.v);
   const top = (v: Found['v']) => { for (let p = 0; p < v.alpha.length; p++) if (v.alpha[p] >= 128) return (v.baseline - Math.floor(p / v.w)) / 50; return 0; };
@@ -86,7 +88,7 @@ describe('Buchstaben aus einer Seite schneiden', () => {
       write(p, c, 4, 8);
       return [c, [shapeOf({ alpha: Uint8Array.from({ length: W * W }, (_, i) => 255 - p.img.data[i * 4]), w: W, h: W, baseline: 8 * S }, XMM * S, 0)]];
     }));
-    const doubt = (lines: string[]) => collect(cutPage(page, S, lines.map(words)).words, known, 4.5, 't').doubt;
+    const doubt = (lines: string[]) => collect(cutPage(page, S, lines.map(words)).words, { pixels: known, pen: new Map() }, 4.5, 't').doubt;
     expect(doubt(LINES)).toEqual([]);
     expect(doubt(['laute null teil', 'ute nennen tal', 'eilt alle linie', 'nie tuten neun', 'lila eine leine', 'an taute allein', 'nun alte ein'])).toEqual([1]);
   });
@@ -123,5 +125,45 @@ describe('Buchstaben aus einer Seite schneiden', () => {
     await saveMany('Notizen', of('n'));
     const before = await loadSet('Notizen'), { sets } = await importBackup(new File([await exportBackup('Notizen')], 'x.json'));
     expect((await loadSet(sets[0])).map((v) => [v.src, v.cut])).toEqual(before.map((v) => [v.src, v.cut]));
+  });
+});
+
+describe('Buchstaben aus den Stiftstrichen eines PDFs', () => {
+  // the same hand as it comes out of a PDF: one stroke per word, its dots and bars afterwards
+  const strokes: { pts: Pt[]; w: number }[] = [], truth = new Map<string, Pt[]>(), W = 130 * S, H = 110 * S, dense = (pts: Pt[]) => pts.flatMap((q, i): Pt[] => (i ? Array.from({ length: 6 }, (_, k): Pt => [pts[i - 1][0] + ((q[0] - pts[i - 1][0]) * (k + 1)) / 6, pts[i - 1][1] + ((q[1] - pts[i - 1][1]) * (k + 1)) / 6]) : [q]));
+  let nr = 0;
+  LINES.forEach((line, n) => {
+    let x = 12;
+    const y = 15 + 13 * n;
+    for (const w of line.split(' ')) {
+      const main: Pt[] = [], late: Pt[][] = [];
+      [...w].forEach((c, i) => {
+        const at = ([a, b]: Pt): Pt => [(x + a * XMM) * S, (y - b * XMM) * S], own = dense(HAND[c].s.map(at));
+        main.push(...own); truth.set(`${nr}/${i}`, own); HAND[c].extra?.forEach((e) => late.push(e.map(at)));
+        x += HAND[c].w * XMM;
+      });
+      strokes.push({ pts: main, w: 3 }, ...late.map((pts) => ({ pts, w: 3 })));
+      x += 1.6 * XMM; nr++;
+    }
+  });
+  const blank = { width: W, height: H, data: new Uint8ClampedArray(0) }, cut = cutPage(blank, S, LINES.map(words), 1, strokes); // the picture of the page is not needed
+
+  it('findet jedes Wort', () => {
+    expect([...cut.words].sort((a, b) => a.nr - b.nr).map((w) => w.text.join(''))).toEqual(LINES.join(' ').split(' '));
+  });
+  it('schneidet dort, wo ein Buchstabe in den nächsten übergeht', () => {
+    let off = 0, n = 0;
+    for (const t of cutStrokes(cut.words, new Map()).trails) t.word.text.forEach((_, i) => {
+      const own = truth.get(`${t.word.nr}/${i}`)!, got = linesOf(t, i, i + 1).flatMap((l) => l.pts.map(([x, y]): Pt => [x + t.word.x, y + t.word.y])), near = ([x, y]: Pt) => got.some(([a, b]) => Math.hypot(a - x, b - y) < 0.35 * XMM * S);
+      n++; if (own.filter(near).length < 0.85 * own.length) off++;
+    });
+    expect(n).toBe(LINES.join('').replace(/ /g, '').length);
+    expect(off / n).toBeLessThan(0.12);
+  });
+  it('macht daraus glatte Proben mit gleicher Strichstärke und genauen Anschlüssen', () => {
+    const { found } = collect(cut.words, { pixels: new Map(), pen: new Map() }, 4.5, 's');
+    for (const k of Object.keys(HAND)) expect(found.filter((f) => f.v.key === k).length, k).toBeGreaterThanOrEqual(3);
+    for (const { v } of found) if ('lnu'.includes(v.key)) expect(Math.abs(penWidth(v) - 4.5), v.src).toBeLessThan(0.9);
+    for (const { v } of found) for (const a of [v.cut?.includes('l') && v.entry, v.cut?.includes('r') && v.exit]) if (a) expect(v.alpha[Math.round(a.y) * v.w + Math.round(a.x)], v.src).toBeGreaterThan(200);
   });
 });

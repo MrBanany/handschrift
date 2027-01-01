@@ -1,10 +1,11 @@
 import { components } from '../segmentation/analyze';
 import { lum, type Raster } from '../segmentation/register';
 import { measureLines } from '../segmentation/style';
+import type { PenStroke } from '../import/ink';
 import type { Line } from './transcript';
 
-/** The ink of one transcribed word, cut from the page at x, y; `nr` counts the words of the page. `mid` is the row of the middle of the small letters at column 0, `slope` its rise per column. */
-export interface Word { text: string[]; page: number; line: number; nr: number; x: number; y: number; w: number; h: number; alpha: Uint8Array; mid: number; slope: number; xh: number; shear: number }
+/** The ink of one transcribed word, cut from the page at x, y; `nr` counts the words of the page. `mid` is the row of the middle of the small letters at column 0, `slope` its rise per column. `ink`: its pen strokes in the order they were written, if the page came with strokes. */
+export interface Word { text: string[]; page: number; line: number; nr: number; x: number; y: number; w: number; h: number; alpha: Uint8Array; mid: number; slope: number; xh: number; shear: number; ink?: PenStroke[] }
 export interface PageCut { words: Word[]; wanted: number; xh: number }
 
 const median = (xs: ArrayLike<number>) => { const s = Float64Array.from(xs).sort(); return s.length ? s[s.length >> 1] : NaN; };
@@ -29,6 +30,65 @@ function inkOf(img: Raster, maxRun: number) {
     else { if (run > maxRun) ink.fill(0, y * W + x - run, y * W + x); run = 0; }
   }
   return { dark, ink };
+}
+
+/** Draws a round pen line into an 8-bit picture (soft edge); `hit` gets every pixel the line covers at least half. */
+export function stamp(a: Uint8Array, W: number, H: number, { pts, w }: PenStroke, hit?: (p: number) => void) {
+  const r = w / 2;
+  for (let i = pts.length > 1 ? 1 : 0; i < pts.length; i++) {
+    const [ax, ay] = pts[Math.max(0, i - 1)], [bx, by] = pts[i], dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    for (let y = Math.max(0, Math.floor(Math.min(ay, by) - r)); y <= Math.min(H - 1, Math.max(ay, by) + r + 1); y++) for (let x = Math.max(0, Math.floor(Math.min(ax, bx) - r)); x <= Math.min(W - 1, Math.max(ax, bx) + r + 1); x++) {
+      const t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0, v = 255 * Math.max(0, Math.min(1, r + 0.5 - Math.hypot(x - ax - t * dx, y - ay - t * dy))), p = y * W + x;
+      if (v > a[p]) a[p] = v;
+      if (hit && v >= 128) hit(p);
+    }
+  }
+}
+
+/** The ups and downs of a pen stroke: [x, top, bottom] of each. Wobbles smaller than the pen don't count. */
+function swings({ pts, w }: PenStroke): [number, number, number][] {
+  const out: [number, number, number][] = [], t = 0.9 * w;
+  let turn = pts[0], low = turn, high = turn, dir = 0;
+  const add = (q: [number, number]) => { out.push([(turn[0] + q[0]) / 2, Math.min(turn[1], q[1]), Math.max(turn[1], q[1])]); turn = q; };
+  for (const q of pts) {
+    if (dir >= 0) { if (q[1] > high[1]) high = q; if (high[1] - q[1] > t) { if (dir) add(high); else turn = high; dir = -1; low = q; } }
+    if (dir <= 0) { if (q[1] < low[1]) low = q; if (q[1] - low[1] > t) { if (dir) add(low); else turn = low; dir = 1; high = q; } }
+  }
+  add(pts[pts.length - 1]);
+  return out;
+}
+
+/**
+ * Height of the small letters, the rows they fill, and how far apart the lines are, from the movement of the pen: most ups and downs of a pen are
+ * exactly as tall as a small letter, in any handwriting and however much loops and tails of two lines get in each other's way.
+ */
+function measureStrokes(strokes: PenStroke[], W: number, H: number) {
+  const all = strokes.flatMap(swings), pen = median(strokes.map((s) => s.w)), n = 140, seen = new Float64Array(n);
+  for (const [, a, b] of all) if (b > a) for (let i = 0; i < n; i++) { const e = (1 + 0.03 * i - Math.log(b - a)) / 0.13; if (Math.abs(e) < 3) seen[i] += Math.exp((-e * e) / 2); }
+  const tall = Math.exp(1 + 0.03 * seen.indexOf(Math.max(...seen))), zone = new Uint8Array(W * H), rows = new Float64Array(H);
+  const small = all.filter(([, a, b]) => Math.abs((b - a) / tall - 1) < 0.25);
+  // a heading is written larger: tall strokes with no small ones beside them are its small letters
+  const large = all.filter(([x, a, b]) => b - a >= 1.25 * tall && b - a < 2.4 * tall && small.reduce((n, [u, c, d]) => n + (Math.abs(u - x) < 12 * tall && Math.abs(c + d - a - b) < 2 * tall ? 1 : 0), 0) < 3);
+  for (const [x, a, b] of [...small, ...large]) for (let y = Math.max(0, Math.round(a)); y <= Math.min(H - 1, b); y++) { rows[y]++; for (let u = Math.max(0, Math.round(x) - 3); u <= Math.min(W - 1, x + 3); u++) zone[y * W + u] = 1; }
+  let pitch = 0, best = 0;
+  for (let d = Math.round(1.7 * tall); d < 6 * tall; d++) { let s = 0; for (let y = d; y < H; y++) s += rows[y] * rows[y - d]; if (s > 1.05 * best) { best = s; pitch = d; } }
+  return { xh: tall + pen, pitch, zone };
+}
+
+/** The same as inkOf and components together, for a page that came with its pen strokes: every stroke is a blob of its own, even where lines touch. */
+function inkFrom(strokes: PenStroke[], W: number, H: number) {
+  const dark = new Uint8Array(W * H), labels = new Int32Array(W * H).fill(-1);
+  const blobs = strokes.map((s, id) => {
+    const b = { size: 0, x0: W, x1: 0, y0: H, y1: 0 };
+    stamp(dark, W, H, s, (p) => {
+      if (labels[p] === id) return;
+      const x = p % W, y = (p - x) / W;
+      labels[p] = id; b.size++;
+      b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y);
+    });
+    return b;
+  });
+  return { dark, labels, blobs };
 }
 
 /** Where the lines run: the rows in which the small letters pile up, each with its own slight slope. Finds too many rather than too few. */
@@ -72,7 +132,7 @@ const away = (l: Band, x: number, y: number) => Math.abs(l.mid + l.slope * x - y
 const near = (bands: Band[], b: Blob) => bands.reduce((m, l) => (away(l, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) < away(m, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) ? l : m));
 
 /** Blobs of a line left to right; what overlaps in the zone of the small letters is one group (a letter, or a joined-up word). */
-function group(band: Band, blobs: Blob[], labels: Int32Array, W: number, shear: number) {
+function group(band: Band, blobs: Blob[], labels: Int32Array, W: number, shear: number, penned: boolean) {
   const { xh } = band, spans = band.ids.map((id) => {
     const b = blobs[id];
     let a = Infinity, z = -Infinity, wa = Infinity, wz = -Infinity;
@@ -86,7 +146,8 @@ function group(band: Band, blobs: Blob[], labels: Int32Array, W: number, shear: 
   band.groups = [];
   for (const s of spans.filter((s) => s.zone)) {
     const g = band.groups.at(-1);
-    if (g && s.a <= g.b + 1) { g.b = Math.max(g.b, s.b); g.ids.push(s.id); } else band.groups.push({ a: s.a, b: s.b, ids: [s.id] });
+    // strokes are known one by one: a tail that reaches under the next word does not tie the two together
+    if (g && (penned ? Math.min(g.b, s.b) - s.a > 0.5 * Math.min(g.b - g.a, s.b - s.a) : s.a <= g.b + 1)) { g.b = Math.max(g.b, s.b); g.ids.push(s.id); } else band.groups.push({ a: s.a, b: s.b, ids: [s.id] });
   }
   for (const s of spans.filter((s) => !s.zone)) { // i-dots, umlaut dots, quotes: to the group below them, alone if there is none
     const c = (s.a + s.b) / 2, d = (g: Group) => Math.max(g.a - c, 0, c - g.b);
@@ -110,14 +171,14 @@ function readBand(band: Band, text: (string | null)[], wide: number[], i: number
     const t = text[i + k - 1], e = ws[k - 1];
     for (let j = 0; j <= n; j++) {
       if (j && D[k][j - 1] + own[j - 1] < D[k][j]) { D[k][j] = D[k][j - 1] + own[j - 1]; skip[k][j] = 1; }
-      if (t === null && D[k - 1][j] + 0.5 < D[k][j]) { D[k][j] = D[k - 1][j] + 0.5; from[k][j] = j; skip[k][j] = 0; }
+      if (t === null && D[k - 1][j] + 1 < D[k][j]) { D[k][j] = D[k - 1][j] + 1; from[k][j] = j; skip[k][j] = 0; }
       for (let q = j - 1, inner = 0; q >= 0; q--) {
         const w = g[j - 1].b - g[q].a;
         if (q < j - 1) inner += Math.max(0, (g[q + 1].a - g[q].b) / xh - 0.35) ** 2 * 12;
         if (w > (t === null ? 14 * xh : 2 * e + 1.2 * xh)) break;
         if (D[k - 1][q] >= INF) continue;
         const gap = q ? (g[q].a - g[q - 1].b) / xh : 1;
-        const fit = t === null ? 1 : Math.min(CAP, ((w - e) / (0.22 * e + 0.35 * xh)) ** 2 + inner);
+        const fit = t === null ? 0.6 : Math.min(CAP, ((w - e) / (0.22 * e + 0.35 * xh)) ** 2 + inner);
         const c = D[k - 1][q] + fit + 5 * Math.max(0, 0.7 - gap) ** 2;
         if (c < D[k][j]) { D[k][j] = c; from[k][j] = q; skip[k][j] = 0; }
       }
@@ -188,14 +249,48 @@ function lean(bands: Band[], blobs: Blob[], labels: Int32Array, W: number) {
   return shear;
 }
 
-/** Finds every transcribed word on the page. Words whose ink does not fit the text are left out. */
-export function cutPage(img: Raster, pxPerMm: number, lines: Line[], page = 1): PageCut {
-  const { width: W, height: H } = img, wanted = lines.flat().filter(Boolean).length;
-  const measured = measureLines(img, pxPerMm), none = { words: [], wanted, xh: 0 };
-  let xh = measured.length ? median(measured.map((l) => l.xh)) * pxPerMm : 2.6 * pxPerMm;
+/**
+ * Dots, bars and commas go to the word they were written with. The pen tells: they come right after a stroke of their word (or some strokes later,
+ * when it is finished), so of the words close by, the one written just before or after counts more than the one that happens to lie nearest.
+ */
+function sortMarks(strokes: PenStroke[], blobs: Blob[], idsOf: Map<number, Set<number>>, xhOf: Map<number, number>) {
+  const big = (id: number, xh: number) => Math.max(blobs[id].x1 - blobs[id].x0, blobs[id].y1 - blobs[id].y0) > 0.75 * xh, home = new Int32Array(strokes.length).fill(-1);
+  for (const [word, ids] of idsOf) for (const id of ids) home[id] = word;
+  const firm = home.map((w, id) => (w >= 0 && big(id, xhOf.get(w)!) ? w : -1)), moves: [number, number][] = [];
+  const box = new Map([...idsOf].map(([word, ids]) => [word, [...ids].filter((id) => firm[id] === word)]));
+  for (let id = 0; id < strokes.length; id++) {
+    if (firm[id] >= 0 || (home[id] >= 0 && !box.get(home[id])!.length)) continue; // a dash is a word of its own
+    let p = id - 1, q = id + 1;
+    while (p >= 0 && firm[p] < 0) p--;
+    while (q < strokes.length && firm[q] < 0) q++;
+    const c = blobs[id], x = (c.x0 + c.x1) / 2, y = (c.y0 + c.y1) / 2;
+    let best = Infinity, to = -1;
+    for (const word of new Set([firm[p] ?? -1, firm[q] ?? -1, home[id]])) {
+      if (word < 0) continue;
+      const xh = xhOf.get(word)!;
+      if (big(id, 1.6 * xh)) continue;
+      let d = Infinity;
+      for (const o of box.get(word)!) for (const [u, v] of strokes[o].pts) d = Math.min(d, Math.hypot(u - x, 0.7 * (v - y)));
+      d = d / xh + (word === firm[p] ? 0 : word === firm[q] ? 0.5 : 1);
+      if (d < best) { best = d; to = word; }
+    }
+    if (to >= 0 && best < 1.9 && to !== home[id]) moves.push([id, to]);
+  }
+  for (const [id, to] of moves) { if (home[id] >= 0) idsOf.get(home[id])!.delete(id); idsOf.get(to)!.add(id); }
+}
+
+function measurePixels(img: Raster, pxPerMm: number) {
+  const measured = measureLines(img, pxPerMm), xh = measured.length ? median(measured.map((l) => l.xh)) * pxPerMm : 2.6 * pxPerMm;
   const steps = measured.slice(1).map((l, i) => (l.baseline - measured[i].baseline) * pxPerMm), pitch = steps.length > 1 ? Math.min(6 * xh, median(steps)) : 0;
-  const { dark, ink } = inkOf(img, 3.2 * xh);
-  const { labels, comps: blobs } = components(ink, W, H);
+  const { dark, ink } = inkOf(img, 3.2 * xh), { labels, comps: blobs } = components(ink, img.width, img.height);
+  return { dark, zone: ink, labels, blobs, xh, pitch };
+}
+
+/** Finds every transcribed word on the page. Words whose ink does not fit the text are left out. `strokes`: the pen strokes of the page if it has them, the picture is not looked at then. */
+export function cutPage(img: { width: number; height: number; data?: Uint8ClampedArray }, pxPerMm: number, lines: Line[], page = 1, strokes?: PenStroke[]): PageCut {
+  const { width: W, height: H } = img, wanted = lines.flat().filter(Boolean).length;
+  const none = { words: [], wanted, xh: 0 }, drawn = strokes ? { ...measureStrokes(strokes, W, H), ...inkFrom(strokes, W, H) } : measurePixels(img as Raster, pxPerMm);
+  const { dark, zone: ink, labels, blobs, xh, pitch } = drawn;
   const bands = findBands(ink, W, H, blobs, xh, pitch);
   if (!bands.length || !wanted) return none;
 
@@ -209,7 +304,7 @@ export function cutPage(img: Raster, pxPerMm: number, lines: Line[], page = 1): 
     if (alone) own.ids.push(id); else if (at >= 0) bands[at].ids.push(id);
   });
   const shear = lean(bands, blobs, labels, W);
-  for (const b of bands) { b.xh = zone(b, blobs, labels, W, xh); group(b, blobs, labels, W, shear); }
+  for (const b of bands) { b.xh = zone(b, blobs, labels, W, xh); group(b, blobs, labels, W, shear, !!strokes); }
   const live = bands.filter((b) => b.groups.length);
   if (!live.length) return none;
 
@@ -223,20 +318,31 @@ export function cutPage(img: Raster, pxPerMm: number, lines: Line[], page = 1): 
   }
 
   const text = lines.flat(), out: Word[] = [], taken = new Set(run.placed.flatMap(({ band, range }) => Array.from({ length: range[1] - range[0] }, (_, i) => `${band}/${range[0] + i}`)));
-  for (const { band, word, range } of run.placed) {
-    const t = text[word], b = live[band];
-    if (!t || range[0] === range[1]) continue;
+  const places = run.placed.filter(({ word, range }) => text[word] && range[0] !== range[1]), idsOf = new Map<number, Set<number>>();
+  for (const { band, word, range } of places) {
+    const t = text[word]!, b = live[band];
     // a full stop or colon often stands a little apart and is so small that the word fits without it, too
     for (let j = range[1], n = 0; /[.,:;!?]$/.test(t) && n < 2 && j < b.groups.length && !taken.has(`${band}/${j}`); j++, n++) {
       const g = b.groups[j];
       if (g.a - b.groups[j - 1].b > 0.9 * b.xh || g.ids.some((id) => Math.max(blobs[id].x1 - blobs[id].x0, blobs[id].y1 - blobs[id].y0) > 0.6 * b.xh)) break;
       range[1] = j + 1;
     }
-    const ids = new Set(b.groups.slice(...range).flatMap((g) => g.ids));
+    idsOf.set(word, new Set(b.groups.slice(...range).flatMap((g) => g.ids)));
+  }
+  if (strokes) sortMarks(strokes, blobs, idsOf, new Map(places.map((p) => [p.word, live[p.band].xh])));
+  for (const { band, word } of places) {
+    const t = text[word]!, b = live[band], ids = idsOf.get(word)!;
+    if (!ids.size) continue;
     let x0 = W, x1 = 0, y0 = H, y1 = 0;
     for (const id of ids) { const c = blobs[id]; x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1); y0 = Math.min(y0, c.y0); y1 = Math.max(y1, c.y1); }
     x0 = Math.max(0, x0 - 2); y0 = Math.max(0, y0 - 2); x1 = Math.min(W - 1, x1 + 2); y1 = Math.min(H - 1, y1 + 2);
-    const w = x1 - x0 + 1, h = y1 - y0 + 1, alpha = new Uint8Array(w * h), deep = new Uint32Array(256);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, alpha = new Uint8Array(w * h), deep = new Uint32Array(256), place = { text: [...t], page, line: band, nr: word, x: x0, y: y0, w, h, alpha, mid: b.mid + b.slope * x0 - y0, slope: b.slope, xh: b.xh, shear };
+    if (strokes) {
+      const own = [...ids].sort((p, q) => p - q).map((id): PenStroke => ({ w: strokes[id].w, pts: strokes[id].pts.map(([x, y]) => [x - x0, y - y0]) }));
+      for (const s of own) stamp(alpha, w, h, s);
+      out.push({ ...place, ink: own });
+      continue;
+    }
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = (y + y0) * W + x + x0; if (ids.has(labels[p])) deep[dark[p]]++; }
     let pen = 255, n = 0;
     for (const all = deep.reduce((s, v) => s + v, 0); pen > 76 && n < 0.3 * all; pen--) n += deep[pen]; // how dark this pen is: a green one is no fainter than a black one
@@ -246,7 +352,7 @@ export function cutPage(img: Raster, pxPerMm: number, lines: Line[], page = 1): 
       const mine = ids.has(labels[p]) || (labels[p] < 0 && ((x > 0 && ids.has(labels[p - 1])) || (x < w - 1 && ids.has(labels[p + 1])) || (y > 0 && ids.has(labels[p - W])) || (y < h - 1 && ids.has(labels[p + W]))));
       if (mine) alpha[y * w + x] = Math.max(0, Math.min(255, ((dark[p] - 0.2 * pen) / (0.65 * pen)) * 255));
     }
-    out.push({ text: [...t], page, line: band, nr: word, x: x0, y: y0, w, h, alpha, mid: b.mid + b.slope * x0 - y0, slope: b.slope, xh: b.xh, shear });
+    out.push(place);
   }
   return { words: out, wanted, xh };
 }

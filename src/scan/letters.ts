@@ -176,7 +176,8 @@ export function cutLetters(words: Word[], prior: Shapes): Cuts {
 const NOBODY = 254; // letter number for ink that belongs to no letter
 /**
  * Does the text belong to this page at all? Any text can be laid over any ink, and the cuts even look for what fits best. But with the right text
- * the letters look clearly more like themselves than like others. Measured on 20 handwritings: right text 0.118 and up, wrong text 0.087 and below.
+ * the letters look clearly more like themselves than like others. Measured on 20 handwritings: right text 0.118 and up, wrong text
+ * 0.087 and below; cut from pen strokes 0.113 and 0.083, but for one hand with a very strong slant (0.08).
  */
 export const FITS = 0.1;
 export function fitOf(letters: Piece[]): number | null {
@@ -252,8 +253,11 @@ function ownersOf(s: Strip): Uint8Array {
   return s.owner = own;
 }
 
+/** Where two joined letters meet. `ink`: how much ink the cut went through (1 = one clean stroke). null = not joined. */
+export type Joint = { x: number; y: number; dx: number; dy: number; ink: number } | null;
+
 /** Where the pen ran on from letter i-1 into letter i: place and direction in the picture of the word, and how much ink the cut went through (1 = one clean stroke). null = the writer lifted the pen. */
-export function jointOf(s: Strip, i: number): { x: number; y: number; dx: number; dy: number; ink: number } | null {
+export function jointOf(s: Strip, i: number): Joint {
   const own = ownersOf(s), { word: w } = s, spots: { x: number; y: number; n: number }[] = [], R = 0.3 * w.xh;
   if (i <= 0 || i >= w.text.length) return null;
   const ink = (p: number) => w.alpha[p] >= 128;

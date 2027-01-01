@@ -1,9 +1,11 @@
 import { penWidth, widen } from '../glyphstore/pen';
 import type { Anchor, Variant } from '../glyphstore/types';
+import type { PenStroke } from '../import/ink';
 import { analyze, components } from '../segmentation/analyze';
 import { CURSIVE_KEYS, MM, PAIRS, SINGLES, SYMBOL_KEYS, WORDS, XH } from '../template/layout';
-import { cutLetters, FITS, fitOf, jointOf, maskOf, type Piece, type Shapes, type Strip } from './letters';
-import type { Word } from './page';
+import { cutLetters, FITS, fitOf, jointOf, maskOf, type Joint, type Piece, type Shapes } from './letters';
+import { stamp, type Word } from './page';
+import { cutStrokes, jointIn, linesOf } from './strokes';
 
 /** A letter found in the notes, in template scale. sure: good enough to be taken without a look. */
 export interface Found { v: Variant; conf: number; sure: boolean; word: string }
@@ -11,7 +13,9 @@ export interface Found { v: Variant; conf: number; sure: boolean; word: string }
 const xhPx = XH * MM, PAD = 3;
 const SITS = /^[a-eh-ik-orstuvwxäöüA-IK-PR-ZÄÖÜ0-9.:!?]$/u, SMALL = /^[acemnorsuvwx]$/u;
 const KEEP = new Set([...SINGLES, ...SYMBOL_KEYS]), UNITS = [...new Set([...WORDS, ...PAIRS, ...CURSIVE_KEYS])];
-const PER_LETTER = 6, PER_UNIT = 3, SURE = 0.52, LOWEST = 0.3; // measured on 20 handwritings: from 0.5 on well over 95 % of the letters are cut out right, below 0.4 about 85 %
+const PER_LETTER = 6, PER_UNIT = 3;
+// From SURE on well over 95 % of the letters are cut out right, below LOWEST too many are not; FITS: see fitOf. Measured on 20 handwritings, from pixels and from pen strokes.
+const LIMITS = { pixels: { SURE: 0.52, LOWEST: 0.3, FITS }, pen: { SURE: 0.7, LOWEST: 0.45, FITS: 0.092 } }, limits = (w: Word) => (w.ink ? LIMITS.pen : LIMITS.pixels);
 const isLetter = (c = '') => /\p{L}/u.test(c);
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
 
@@ -46,8 +50,6 @@ function plausible(key: string, up: number, down: number, wide: number): boolean
   return true;
 }
 
-type Joint = ReturnType<typeof jointOf>;
-
 /** Signs made of a fixed number of strokes: anything else caught a bit of a neighbour. */
 const PARTS: Record<string, number> = { '.': 1, ',': 1, '-': 1, '–': 1, ':': 2, ';': 2, '!': 2, '=': 2 };
 function wholeSign(key: string, w: Word, mask: Uint8Array): boolean {
@@ -56,19 +58,24 @@ function wholeSign(key: string, w: Word, mask: Uint8Array): boolean {
   return comps.filter((c) => c.size > 0.08 * most).length === PARTS[key];
 }
 
+/** What a letter is made of: its pen lines if the page came with them, otherwise its pixels. */
+interface Cut { mask: Uint8Array; lines?: PenStroke[] }
+
 /** Cut, scaled to the template's size, pen as thick as the other samples. l / r: where the pen came from and ran on to. line: stroke width in the word. */
-function toVariant(key: string, w: Word, mask: Uint8Array, e: Extent, base: number, xh: number, pen: number, src: string, l: Joint, r: Joint, line: number): Variant | null {
+function toVariant(key: string, w: Word, { mask, lines }: Cut, e: Extent, base: number, xh: number, pen: number, src: string, l: Joint, r: Joint, line: number): Variant | null {
   let y0 = w.h, y1 = 0;
   for (let p = 0; p < mask.length; p++) if (mask[p] >= 128) { const y = (p / w.w) | 0; y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
   const k = xhPx / xh, x0 = e.x0, W = Math.ceil((e.x1 - x0 + 1) * k) + 2 * PAD, H = Math.ceil((y1 - y0 + 1) * k) + 2 * PAD;
   if (W > 1500 || H > 600) return null;
+  const cx = (e.x0 + e.x1) / 2, baseline = (w.mid + w.slope * cx + base - y0 + 0.5) * k + PAD;
   const a = new Uint8Array(W * H), at = (x: number, y: number) => (x < 0 || y < 0 || x >= w.w || y >= w.h ? 0 : mask[y * w.w + x]);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  // the same strokes written once more with the pen of the other samples: sharp, whatever the size of the original
+  if (lines) for (const { pts, w } of lines) stamp(a, W, H, { w: pen * Math.max(0.7, Math.min(1.5, w / line)), pts: pts.map(([x, y]) => [(x - x0 + 0.5) * k + PAD - 0.5, (y - y0 + 0.5) * k + PAD - 0.5]) });
+  else for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const u = x0 + (x - PAD + 0.5) / k - 0.5, v = y0 + (y - PAD + 0.5) / k - 0.5, X = Math.floor(u), Y = Math.floor(v), fx = u - X, fy = v - Y;
     a[y * W + x] = at(X, Y) * (1 - fx) * (1 - fy) + at(X + 1, Y) * fx * (1 - fy) + at(X, Y + 1) * (1 - fx) * fy + at(X + 1, Y + 1) * fx * fy;
   }
-  const cx = (e.x0 + e.x1) / 2, baseline = (w.mid + w.slope * cx + base - y0 + 0.5) * k + PAD;
-  const plain: Variant = { src, key, w: W, h: H, alpha: a, baseline, entry: null, exit: null, strokeW: 1 }, own = isLetter([...key][0]) || /\d/.test(key) ? penWidth(plain) : line * k; // dots and dashes have no stroke to measure
+  const plain: Variant = { src, key, w: W, h: H, alpha: a, baseline, entry: null, exit: null, strokeW: 1 }, own = lines ? pen : isLetter([...key][0]) || /\d/.test(key) ? penWidth(plain) : line * k; // dots and dashes have no stroke to measure
   const d = own ? Math.max(-0.42 * own, Math.min(PAD - 0.5, (pen - own) / 2)) : 0, v = Math.abs(d) > 0.1 ? widen(plain, d) : plain;
   const out: Variant = { ...v, ...analyze(v.alpha, W, H, baseline) };
   const anchor = (j: NonNullable<Joint>): Anchor => ({ x: Math.max(0, Math.min(W - 1, (j.x - x0 + 0.5) * k + PAD - 0.5)), y: Math.max(0, Math.min(H - 1, (j.y - y0 + 0.5) * k + PAD - 0.5)), dx: j.dx, dy: j.dy, w: pen });
@@ -86,14 +93,22 @@ function toVariant(key: string, w: Word, mask: Uint8Array, e: Extent, base: numb
  * the app uses. `doubt`: pages whose text does not seem to belong to them.
  * `pen`: stroke width of the samples already there (template px). `id` keeps the names of two runs apart.
  */
-export function collect(words: Word[], prior: Shapes, pen = 4.5, id = Date.now().toString(36)): { found: Found[]; doubt: number[] } {
-  const { strips, letters } = cutLetters(words, prior), stripOf = new Map<Word, Strip>(strips.map((s) => [s.word, s]));
-  const doubt = [...new Set(words.map((w) => w.page))].filter((n) => (fitOf(letters.filter((l) => l.word.page === n)) ?? 1) < FITS);
-  const pieces = letters.map((p) => { const mask = maskOf(stripOf.get(p.word)!, p.from, p.to); return { ...p, e: extent(p.word, mask) }; });
+export function collect(words: Word[], prior: { pixels: Shapes; pen: Shapes }, pen = 4.5, id = Date.now().toString(36)): { found: Found[]; doubt: number[] } {
+  const flat = cutLetters(words.filter((w) => !w.ink), prior.pixels), penned = cutStrokes(words.filter((w) => w.ink), prior.pen), letters = [...flat.letters, ...penned.letters];
+  const strips = new Map(flat.strips.map((s) => [s.word, s])), trails = new Map(penned.trails.map((t) => [t.word, t])), penOf = (w: Word) => (trails.get(w) ?? strips.get(w)!).pen;
+  const cutOf = (w: Word, from: number, to: number): Cut => {
+    const t = trails.get(w);
+    if (!t) return { mask: maskOf(strips.get(w)!, from, to) };
+    const mask = new Uint8Array(w.w * w.h), lines = linesOf(t, from, to);
+    for (const l of lines) stamp(mask, w.w, w.h, l);
+    return { mask, lines };
+  };
+  const doubt = [...new Set(words.map((w) => w.page))].filter((n) => { const l = letters.filter((p) => p.word.page === n); return l.length > 0 && (fitOf(l) ?? 1) < limits(l[0].word).FITS; });
+  const pieces = letters.map((p) => ({ ...p, e: extent(p.word, cutOf(p.word, p.from, p.to).mask) }));
   // where the line really is and how tall the small letters are: measured on the letters now that they are known
   const lineKey = (w: Word) => `${w.page}/${w.line}`, sits = new Map<string, { x: number; b: number }[]>(), small = new Map<string, number[]>();
   const put = <T,>(m: Map<string, T[]>, k: string, v: T) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
-  for (const p of pieces) if (p.e && p.conf > LOWEST) {
+  for (const p of pieces) if (p.e && p.conf > limits(p.word).LOWEST) {
     if (SITS.test(p.key)) put(sits, lineKey(p.word), { x: p.word.x + p.e.x0, b: p.e.bottom });
     if (SMALL.test(p.key)) put(small, lineKey(p.word), (p.e.bottom - p.e.top) / p.word.xh);
   }
@@ -110,29 +125,29 @@ export function collect(words: Word[], prior: Shapes, pen = 4.5, id = Date.now()
     for (let i = word.text.join('').indexOf(u); i >= 0 && i + n <= ls.length; i = word.text.join('').indexOf(u, i + 1)) if (word.text.slice(i, i + n).join('') === u) put(by, u, { key: u, conf: Math.min(...ls.slice(i, i + n).map((l) => l.conf)), word, from: i, to: i + n });
   }
 
-  const jointAt = (p: Piece, i: number) => (isLetter(p.word.text[i - 1]) && isLetter(p.word.text[i]) ? jointOf(stripOf.get(p.word)!, i) : null);
+  const jointAt = (p: Piece, i: number) => (isLetter(p.word.text[i - 1]) && isLetter(p.word.text[i]) ? (trails.has(p.word) ? jointIn(trails.get(p.word)!, i) : jointOf(strips.get(p.word)!, i)) : null);
   const out: Found[] = [];
   for (const [key, all] of by) {
     const one = [...key].length === 1, max = one ? PER_LETTER : PER_UNIT, kept: Found[] = [];
     // a cut through more than the one connecting stroke leaves a bit of the neighbour: such samples come last
     const ranked = all.map((p) => { const l = jointAt(p, p.from), r = jointAt(p, p.to); return { p, l, r, score: p.conf - 0.06 * (Math.max(0, (l?.ink ?? 0) - 1.8) + Math.max(0, (r?.ink ?? 0) - 1.8)) }; }).sort((a, b) => b.score - a.score);
     const take = (q: (typeof ranked)[number]) => {
-      const { p, l, r } = q, s = stripOf.get(p.word)!;
+      const { p, l, r } = q, { SURE } = limits(p.word);
       ranked.splice(ranked.indexOf(q), 1);
-      const mask = maskOf(s, p.from, p.to), e = extent(p.word, mask);
+      const cut = cutOf(p.word, p.from, p.to), e = extent(p.word, cut.mask);
       if (!e) return;
       const xh = sizeOf(p.word), base = baseOf(p.word, p.word.x + e.x0);
-      if (!plausible(key, (base - e.top) / xh, (e.bottom - base) / xh, (e.x1 - e.x0 + 1) / xh) || !wholeSign(key, p.word, mask)) return;
-      const v = toVariant(key, p.word, mask, e, base, xh, pen, `scan:${id}:${key}:${kept.length}`, l, r, p.word.text.some(isLetter) ? s.pen : 0);
+      if (!plausible(key, (base - e.top) / xh, (e.bottom - base) / xh, (e.x1 - e.x0 + 1) / xh) || !wholeSign(key, p.word, cut.mask)) return;
+      const v = toVariant(key, p.word, cut, e, base, xh, pen, `scan:${id}:${key}:${kept.length}`, l, r, cut.lines || p.word.text.some(isLetter) ? penOf(p.word) : 0);
       if (!v) return;
       if (!one) v.connected = Array.from({ length: p.to - p.from - 1 }, (_, i) => jointAt(p, p.from + i + 1)).every(Boolean);
       kept.push({ v, conf: q.score, sure: q.score >= SURE && !doubt.includes(p.word.page), word: p.word.text.join('') });
     };
-    const fill = (n: number, ok = (_: (typeof ranked)[number]) => true) => { for (let q; kept.length < n && (q = ranked.find((c) => c.score >= (one ? LOWEST : SURE) && ok(c)));) take(q); };
+    const fill = (n: number, ok = (_: (typeof ranked)[number]) => true) => { for (let q; kept.length < n && (q = ranked.find((c) => c.score >= limits(c.p.word)[one ? 'LOWEST' : 'SURE'] && ok(c)));) take(q); };
     fill(max - 2);
     // joined-up writing: one from the start and one from the end of a word, they have no loose end there
-    if (!kept.some((f) => !f.v.cut?.includes('l'))) fill(kept.length + 1, (c) => !c.l && c.score >= SURE);
-    if (!kept.some((f) => !f.v.cut?.includes('r'))) fill(kept.length + 1, (c) => !c.r && c.score >= SURE);
+    if (!kept.some((f) => !f.v.cut?.includes('l'))) fill(kept.length + 1, (c) => !c.l && c.score >= limits(c.p.word).SURE);
+    if (!kept.some((f) => !f.v.cut?.includes('r'))) fill(kept.length + 1, (c) => !c.r && c.score >= limits(c.p.word).SURE);
     fill(max);
     out.push(...kept);
   }

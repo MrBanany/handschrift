@@ -8,7 +8,7 @@ export interface MolBond { a: number; b: number; order: number; inner?: { x: num
 export interface Molecule { atoms: MolAtom[]; bonds: MolBond[]; rings: { x: number; y: number; r: number }[] }
 
 // Common school molecules (German names) -> SMILES.
-const NAMES: Record<string, string> = {
+const NAMES: Record<string, string> = { __proto__: null as never,
   wasser: 'O', ammoniak: 'N', kohlenstoffdioxid: 'O=C=O', methan: 'C', ethan: 'CC', propan: 'CCC', butan: 'CCCC', pentan: 'CCCCC',
   hexan: 'CCCCCC', heptan: 'CCCCCCC', octan: 'CCCCCCCC', ethen: 'C=C', propen: 'C=CC', 'but-1-en': 'C=CCC', ethin: 'C#C',
   cyclohexan: 'C1CCCCC1', methanol: 'CO', ethanol: 'CCO', propanol: 'CCCO', 'propan-1-ol': 'CCCO', 'propan-2-ol': 'CC(O)C',
@@ -33,6 +33,50 @@ const NAMES: Record<string, string> = {
 
 // Valence electrons, for the free electron pairs in the valence-stroke formula.
 const VALENCE: Record<string, number> = { N: 5, P: 5, O: 6, S: 6, F: 7, Cl: 7, Br: 7, I: 7 };
+
+/** Where n free electron pairs go: into the widest gaps between the bonds. */
+function pairs(angles: number[], n: number): number[] {
+  const lone: number[] = [];
+  for (; n > 0; n--) {
+    const all = [...angles, ...lone].sort((a, b) => a - b);
+    if (!all.length) { lone.push(-Math.PI / 2); continue; }
+    let best = 0, at0 = 0;
+    all.forEach((a, j) => { const g = (j + 1 < all.length ? all[j + 1] : all[0] + 2 * Math.PI) - a; if (g > best) { best = g; at0 = a + g / 2; } });
+    lone.push(Math.atan2(Math.sin(at0), Math.cos(at0)));
+  }
+  return lone;
+}
+
+/**
+ * A chain with every H the way it is drawn at school: the longest chain straight along the line, everything else at right angles.
+ * null where that does not work (rings, a double bond in the chain or at its end, two atoms on one spot): then the angles stay as they are.
+ */
+function straight({ atoms, bonds, rings }: Raw): Molecule | null {
+  const next = atoms.map((_, i) => bonds.filter((b) => b.a === i || b.b === i).map((b) => ({ to: b.a === i ? b.b : b.a, order: b.order }))), heavy = (i: number) => atoms[i].element !== 'H';
+  if (rings.length || bonds.length !== atoms.length - 1 || !atoms.some((a) => a.element === 'C')) return null;
+  const size = (c: number[]) => c.length * 100 + c.filter((i) => atoms[i].element === 'C').length; // of two equally long ones the one with more C
+  const longest = (i: number, from: number): number[] => next[i].filter((n) => n.to !== from && n.order === 1 && heavy(n.to)).map((n) => longest(n.to, i)).reduce((x, y) => (size(y) > size(x) ? y : x), []).concat(i);
+  const chain = atoms.map((_, i) => (heavy(i) ? longest(i, -1) : [])).reduce((x, y) => (size(y) > size(x) ? y : x), []);
+  const rank = (i: number) => ['C', 'N'].indexOf(atoms[i].element) + 1 || 3;
+  if (rank(chain[0]) > rank(chain.at(-1)!)) chain.reverse(); // H₃C or H₂N on the left, OH on the right
+  const at = new Map<number, [number, number]>();
+  let ok = chain.every((i, k) => (k > 0 && k < chain.length - 1) || next[i].every((n) => n.order === 1));
+  const put = (i: number, x: number, y: number, dirs: [number, number][]) => {
+    if ([...at.values()].some(([a, b]) => Math.hypot(a - x, b - y) < 0.9)) ok = false;
+    at.set(i, [x, y]);
+    const rest = next[i].filter((n) => !at.has(n.to) && !(chain.includes(i) && chain.includes(n.to))).sort((a, b) => b.order - a.order || +heavy(b.to) - +heavy(a.to));
+    if (rest.length > dirs.length) ok = false;
+    const use = dirs.length === 3 && rest.length === 2 ? dirs.slice(1) : dirs; // straight on first, two: to both sides
+    if (ok) rest.forEach((n, k) => { const [dx, dy] = use[k]; put(n.to, x + dx, y + dy, [[dx, dy], [dy, -Math.abs(dx)], [-dy, Math.abs(dx)]]); });
+  };
+  const up: [number, number] = [0, -1], down: [number, number] = [0, 1];
+  chain.forEach((i, k) => put(i, k, 0, chain.length === 1 ? [[-1, 0], [1, 0], up, down] : k === 0 ? [[-1, 0], up, down] : k === chain.length - 1 ? [[1, 0], up, down] : [up, down]));
+  if (!ok || at.size < atoms.length) return null;
+  return {
+    bonds, rings,
+    atoms: atoms.map((a, i) => { const [x, y] = at.get(i)!; return { ...a, x, y, lone: a.lone && pairs(next[i].map((n) => Math.atan2(at.get(n.to)![1] - y, at.get(n.to)![0] - x)), a.lone.length) }; }),
+  };
+}
 
 interface Raw { atoms: MolAtom[]; bonds: MolBond[]; rings: Molecule['rings']; implicitH: number[]; heavy: number }
 
@@ -64,15 +108,7 @@ function draw(smiles: string, full: boolean): Raw | null {
           const nb = p.graph.edges.filter((e) => e.sourceId === i || e.targetId === i);
           const used = nb.reduce((s, e) => s + (e.bondType === '=' ? 2 : e.bondType === '#' ? 3 : 1), 0) + n;
           const angles = nb.map((e) => { const o = vs[e.sourceId === i ? e.targetId : e.sourceId].position; return Math.atan2(o.y - v.position.y, o.x - v.position.x); });
-          const lone: number[] = [];
-          for (let k = Math.max(0, Math.floor((ve - used - c) / 2)); k > 0; k--) {
-            const all = [...angles, ...lone].sort((a, b) => a - b);
-            if (!all.length) { lone.push(-Math.PI / 2); continue; }
-            let best = 0, at0 = 0;
-            all.forEach((a, j) => { const g = (j + 1 < all.length ? all[j + 1] : all[0] + 2 * Math.PI) - a; if (g > best) { best = g; at0 = a + g / 2; } });
-            lone.push(Math.atan2(Math.sin(at0), Math.cos(at0)));
-          }
-          return { ...at, lone };
+          return { ...at, lone: pairs(angles, Math.max(0, Math.floor((ve - used - c) / 2))) };
         }),
         bonds: p.graph.edges.map((e) => {
           const order = e.bondType === '=' ? 2 : e.bondType === '#' ? 3 : 1;
@@ -126,7 +162,7 @@ export function molecule(spec: string): Molecule | null {
     if (skel) {
       const full = m ? m[1].toLowerCase() === 'voll' : !skel.rings.length && !skel.atoms.some((_, i) => skel.bonds.filter((b) => b.a === i || b.b === i).length > 4) && skel.heavy <= 8 && !/\d/.test(smiles.replace(/\[[^\]]*\]/g, '')); // ring digits, not [NH4+]
       const r = full ? draw(withHydrogens(smiles, skel.implicitH), true) ?? skel : skel;
-      res = level({ atoms: r.atoms, bonds: r.bonds, rings: r.rings });
+      res = (full && straight(r)) || level({ atoms: r.atoms, bonds: r.bonds, rings: r.rings });
     }
   }
   cache.set(spec, res);

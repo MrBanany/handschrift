@@ -11,8 +11,10 @@ export function download(blob: Blob, name: string) {
 
 /** Share sheet on iPad/Android (e.g. straight into GoodNotes), download elsewhere. */
 export async function shareFiles(files: File[]) {
-  if (navigator.canShare?.({ files })) await navigator.share({ files });
+  const can = !!navigator.canShare?.({ files });
+  if (can) await navigator.share({ files });
   else files.forEach((f) => download(f, f.name));
+  return can; // false: saved as a download
 }
 
 /** Safari needs the ClipboardItem created synchronously inside the tap, with a pending blob. */

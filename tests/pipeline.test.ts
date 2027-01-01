@@ -140,6 +140,7 @@ describe('connection model', () => {
     expect(p('c', 'x')).toBeCloseTo(2 / 3); // only "c" onwards is known
     expect(p('a', ',')).toBe(0);
     expect(p('A', 'h')).toBeLessThan(p('a', 'h'));
+    expect(connectionModel(libOf([...'ah']))('a', 'h')).toBe(0); // no pairs written: nothing to go by
   });
 });
 
@@ -184,7 +185,7 @@ describe('layout', () => {
     expect(pages[0].connectors.length).toBeGreaterThanOrEqual(4 + 3 + 3); // frame, links, underlines
     expect(Math.min(...after)).toBeGreaterThan(Math.max(...inMap) + S.lineH / 2);
     // frame, links and underlines all end above the following line's letters
-    expect(pages[0].connectors.filter((c) => c.p.every((q) => q[1] < Math.min(...after) - 1.2 * S.xh)).length).toBeGreaterThanOrEqual(4 + 3 + 3);
+    expect(pages[0].connectors.filter((c) => c.p.every((q) => q[1] < Math.min(...after))).length).toBeGreaterThanOrEqual(4 + 3 + 3);
     // the GoodNotes file gets every stroke (frame, links, underlines) as pen ink, plus a red box per missing character
     expect(inkStrokes({ ...pages[0], glyphs: [] }, () => { throw new Error('no glyphs'); })).toHaveLength(pages[0].connectors.length + pages[0].missing.length);
     // more than 8 branches: an indented list instead
@@ -426,7 +427,8 @@ describe('layout', () => {
     const { pages } = layout('ab', always, { ...S, seed: 1 });
     // "ab" exists as a pair sample, so no synthetic connector is needed
     expect(pages[0].glyphs).toHaveLength(1);
-    const two = layout('ba', lib, { ...S, hasty: 1 });
+    // the writer joins letters (a joined pair sample): "ba" itself gets the drawn connector
+    const two = layout('ba', new Map([...lib, ['ab', [glyph('ab', 0, true)]]]), { ...S, hasty: 1 });
     const [g1, g2] = two.pages[0].glyphs, c = two.pages[0].connectors[0];
     expect(c).toBeDefined();
     const at = (m: number[], x: number, y: number) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];

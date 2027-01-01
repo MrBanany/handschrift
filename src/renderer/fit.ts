@@ -12,9 +12,10 @@ const stepUp = (v: number) => Math.ceil(v * 10 - 1e-6) / 10;
  * only fit more words on a line. The same size if it already fits, null if even the smallest does not.
  * pages() only has to count pages (layout() without drawing); it should not get smaller as the writing gets bigger.
  */
+export const smallest = (xh: number) => Math.max(stepUp(xh * FIT_MIN), XH_MIN);
 export function fitSize(xh: number, pages: (xh: number) => number): number | null {
   if (pages(xh) <= 1) return xh;
-  const lo0 = Math.max(stepUp(xh * FIT_MIN), XH_MIN);
+  const lo0 = smallest(xh);
   if (lo0 >= xh || pages(lo0) > 1) return null;
   let lo = lo0, hi = xh;
   for (let i = 0; i < 8; i++) { const mid = step((lo + hi) / 2); if (mid <= lo) break; if (pages(mid) <= 1) lo = mid; else hi = mid; }

@@ -3,6 +3,8 @@
 // docs/goodnotes-format.md, MIT); a GoodNotes update may break it.
 import type { Background } from '../renderer/draw';
 import type { Page } from '../renderer/layout';
+import { madeDot, madeWidth } from '../glyphstore/pen';
+import { QUOTE } from '../glyphstore/optimize';
 import type { Variant } from '../glyphstore/types';
 import { components, zhangSuen } from '../segmentation/analyze';
 import { ATTACHMENT_UUID, PAGE_UUID, TEMPLATE } from './goodnotes-template';
@@ -179,16 +181,44 @@ function smooth(p: Pt[]): Pt[] {
   return q;
 }
 
-/** Ramer-Douglas-Peucker: drop points closer than eps to the line through their neighbours. */
+/** Ramer-Douglas-Peucker: drop points closer than eps to the piece between their neighbours (not its endless line: a pen that runs past the end and back stays). */
 function simplify(p: Pt[], eps: number): Pt[] {
   if (p.length < 3) return p;
-  const [a, b] = [p[0], p[p.length - 1]], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); // 0 for a closed loop
+  const a = p[0], b = p[p.length - 1];
   let far = 0, at = 0;
   for (let i = 1; i < p.length - 1; i++) {
-    const d = l > 1e-9 ? Math.abs(dy * (p[i][0] - a[0]) - dx * (p[i][1] - a[1])) / l : Math.hypot(p[i][0] - a[0], p[i][1] - a[1]);
+    const d = nearest(p[i], [a, b]).d;
     if (d > far) { far = d; at = i; }
   }
   return far <= eps ? [a, b] : [...simplify(p.slice(0, at + 1), eps).slice(0, -1), ...simplify(p.slice(at), eps)];
+}
+
+/**
+ * Dots as the eye expects them: one size across the page (a colon was hair-thin in one word and a blob in the next), a dot written as a small
+ * tick stays a tick. Quotation marks are ticks of pen width, a bullet written as a tiny ring is a filled dot.
+ */
+function evenDots(lines: { pts: Pt[]; w: number }[], key: string, dot?: number, pen?: number) {
+  if (!dot) return;
+  const thin = pen || (dot - 1) / 2, len = (p: Pt[]) => p.slice(1).reduce((n, [x, y], i) => n + Math.hypot(x - p[i][0], y - p[i][1]), 0);
+  const all = lines.flatMap((l) => l.pts), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const box = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  if (/^[•·]$/.test(key) && all.length && box[1] - box[0] < 30 && box[3] - box[2] < 30) {
+    lines.splice(0, lines.length, { pts: [[(box[0] + box[1]) / 2, (box[2] + box[3]) / 2]], w: dot * (key === '•' ? 1.3 : 1) });
+  } else if (QUOTE.test(key)) {
+    for (const l of lines) {
+      const a = l.pts[0], b = l.pts.at(-1)!, d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      l.w = thin;
+      if (d >= 11) continue;
+      const [ux, uy] = d < 3 ? [-0.2, 0.98] : [(b[0] - a[0]) / d, (b[1] - a[1]) / d], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      l.pts = [[mx - 5.5 * ux, my - 5.5 * uy], [mx + 5.5 * ux, my + 5.5 * uy]];
+    }
+  } else if (/[ijäöüÄÖÜ.:;!?…÷%]/.test(key)) {
+    for (const l of lines) {
+      const n = len(l.pts);
+      if (n > DOT_LEN || lines.some((o) => o !== l && l.pts.some((p) => nearest(p, o.pts).d < (o.w + l.w) / 2 + 1))) continue; // a piece of the letter
+      l.w = Math.max(thin, Math.min(dot, dot + 1 - 0.35 * n));
+    }
+  }
 }
 
 // keyed by the bitmap itself: box ids repeat across handwriting sets
@@ -196,8 +226,38 @@ const lineCache = new WeakMap<Uint8Array, { pts: Pt[]; w: number }[]>();
 /** Centre lines of a glyph (glyph px), made once per bitmap. Also what the picture is drawn from (renderer/draw). */
 export function glyphLines(v: Variant) {
   // shortcut: letters whose dots are written as long strokes (ä, i …) and pairs/words keep the gaps the pen left; tell dots from strokes by place when that shows
-  if (!lineCache.has(v.alpha)) lineCache.set(v.alpha, centerlines(v.alpha, v.w, v.h, /^[a-hk-zA-Z0-9ß]$/.test(v.key)));
-  return lineCache.get(v.alpha)!;
+  let lines = lineCache.get(v.alpha);
+  if (!lines) {
+    lines = centerlines(v.alpha, v.w, v.h, /^[a-hk-zA-Z0-9ß]$/.test(v.key));
+    // The width guessed per line is off by up to a fifth, and a word written as one piece looked bold beside the others: bring the glyph's mean to the pen's.
+    const goal = madeWidth.get(v.alpha), strokes = lines.filter((l) => l.pts.length > 1);
+    const len = (l: { pts: Pt[] }) => l.pts.slice(1).reduce((n, [x, y], i) => n + Math.hypot(x - l.pts[i][0], y - l.pts[i][1]), 0);
+    const L = strokes.reduce((n, l) => n + len(l), 0), A = strokes.reduce((n, l) => n + len(l) * l.w, 0);
+    if (goal && A) { const f = Math.max(0.25, Math.min(2.5, (goal * L) / A)); for (const l of strokes) l.w *= f; }
+    evenDots(lines, v.key, madeDot.get(v.alpha), goal);
+    lineCache.set(v.alpha, lines);
+  }
+  return lines;
+}
+
+const meanWidth = new WeakMap<object, number>();
+/**
+ * How much wider or thinner than scaled a placed glyph's strokes are drawn: exponents, indices, fractions and headings are the same letters in
+ * another size, but written with the same pen. Brings every glyph to the page's usual stroke width (mm); dots alone stay as they are.
+ */
+export function evenWidth(page: Page, get: (src: string) => Variant): (p: Page['glyphs'][number]) => number {
+  const width = ({ g, m }: Page['glyphs'][number]) => {
+    const lines = glyphLines(get(g.src));
+    let w = meanWidth.get(lines);
+    if (w === undefined) {
+      let L = 0, A = 0;
+      for (const l of lines) l.pts.forEach((p, i) => { if (i) { const d = Math.hypot(p[0] - l.pts[i - 1][0], p[1] - l.pts[i - 1][1]); L += d; A += d * l.w; } });
+      meanWidth.set(lines, w = L >= DOT_LEN ? A / L : 0);
+    }
+    return w * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  };
+  const all = page.glyphs.map(width).filter((w) => w > 0).sort((a, b) => a - b), pen = all[all.length >> 1];
+  return (p) => { const w = width(p); return w > 0 ? Math.max(0.5, Math.min(2, pen / w)) : 1; };
 }
 
 /** Every pen stroke on a laid-out page, in page mm. weight: the "Strichstärke" setting, as in the picture (draw.ts) 0.1 mm wider per step. */
@@ -210,10 +270,11 @@ export function inkStrokes(page: Page, get: (src: string) => Variant, weight = 0
     const at = (t: number): Pt => [k.x0 + (k.x1 - k.x0) * t, k.y0 + (k.y1 - k.y0) * t];
     out.push({ pts: cut === 0.5 ? [at(0.5)] : [at(cut), at(1 - cut)], w: k.h, mark: true });
   }
-  for (const { g, m, accent } of page.glyphs) {
-    const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  const even = evenWidth(page, get);
+  for (const p of page.glyphs) {
+    const { g, m, accent } = p, k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), f = even(p);
     for (const line of glyphLines(get(g.src))) {
-      out.push({ pts: line.pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]), w: line.w * k + extra, accent });
+      out.push({ pts: line.pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]), w: line.w * k * f + extra, accent });
     }
   }
   for (const c of page.connectors) {
@@ -222,28 +283,35 @@ export function inkStrokes(page: Page, get: (src: string) => Variant, weight = 0
       const t = i / 12, u = 1 - t;
       pts.push([u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0], u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]]);
     }
-    out.push({ pts, w: (c.w0 + c.w1) / 2 + extra, accent: c.accent });
+    out.push({ pts, w: 0.885 * (c.w0 + c.w1) / 2 + extra, accent: c.accent }); // the picture's are up to 18 % thinner in the middle (sampleConnector): on average this much
   }
   // A character the handwriting lacks: a red box where it belongs, as in the picture, so the gap is never silent.
   for (const { x, y, w, h } of page.missing) out.push({ pts: [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]], w: 0.25, missing: true });
   return out;
 }
 
-/** What to say when the GoodNotes file is made: missing characters (red boxes there) and that it is always A4. '' if nothing to say. */
-export function gnHint(missing: Iterable<string>, format: string): string {
-  const keys = [...missing], shown = keys.slice(0, 8).join(' ') + (keys.length > 8 ? ' …' : '');
+/** What to say when the GoodNotes file is made: missing characters (red boxes there), that it is always A4, and another number of pages than the preview shows. '' if nothing to say. */
+export function gnHint(missing: Iterable<string>, format: string, pages = 1, shown = pages): string {
+  const keys = [...missing], list = keys.slice(0, 8).join(' ') + (keys.length > 8 ? ' …' : '');
   const parts = [];
   const one = keys.length === 1;
-  if (keys.length) parts.push(`${one ? '1 Zeichen fehlt' : `${keys.length} Zeichen fehlen`} in deiner Handschrift: ${shown}. In GoodNotes ${one ? 'ist die Stelle' : 'sind die Stellen'} rot umrandet. Schreib ${one ? 'es' : 'sie'} unter „Zeichen“ nach.`);
+  if (keys.length) parts.push(`${one ? '1 Zeichen fehlt' : `${keys.length} Zeichen fehlen`} in deiner Handschrift: ${list}. In GoodNotes ${one ? 'ist die Stelle' : 'sind die Stellen'} rot umrandet. Schreib ${one ? 'es' : 'sie'} unter „Zeichen“ nach.`);
   if (format !== 'a4') parts.push('Die GoodNotes-Datei ist immer A4 hochkant.');
+  if (pages !== shown) parts.push(`In GoodNotes ${pages === 1 ? 'ist es 1 Seite' : `sind es ${pages} Seiten`} statt ${shown} wie in der Vorschau, weil Papier und Zeilenabstand dort anders sind. Es fehlt nichts.`);
   return parts.join(' ');
 }
 
 // ---------- bytes ----------
 
+const ENC = new TextEncoder(), NUM = new DataView(new ArrayBuffer(8)); // one of each for all strokes: a page has thousands of numbers
 class Proto {
   b: number[] = [];
   static varint(v: number | bigint, out: number[] = []) {
+    if (typeof v === 'number' && v < 2 ** 31) { // BigInt is slow, and nearly every number is small
+      for (; v > 127; v >>>= 7) out.push((v & 127) | 128);
+      out.push(v);
+      return out;
+    }
     let x = BigInt(v);
     do { const byte = Number(x & 0x7fn); x >>= 7n; out.push(x ? byte | 0x80 : byte); } while (x);
     return out;
@@ -251,34 +319,42 @@ class Proto {
   private key(f: number, wire: number) { Proto.varint((f << 3) | wire, this.b); }
   varint(f: number, v: number | bigint) { this.key(f, 0); Proto.varint(v, this.b); return this; }
   bytes(f: number, v: ArrayLike<number>) { this.key(f, 2); Proto.varint(v.length, this.b); for (let i = 0; i < v.length; i++) this.b.push(v[i]); return this; }
-  string(f: number, s: string) { return this.bytes(f, new TextEncoder().encode(s)); }
+  string(f: number, s: string) { return this.bytes(f, ENC.encode(s)); }
   msg(f: number, p: Proto) { return this.bytes(f, p.b); }
-  float(f: number, v: number) { this.key(f, 5); this.b.push(...new Uint8Array(new Float32Array([v]).buffer)); return this; }
+  float(f: number, v: number) { this.key(f, 5); NUM.setFloat32(0, v, true); for (let i = 0; i < 4; i++) this.b.push(NUM.getUint8(i)); return this; }
   double(f: number, v: number) { this.key(f, 1); this.b.push(...new Uint8Array(new Float64Array([v]).buffer)); return this; }
   /** As a length-prefixed record of a stream. */
   record() { return [...Proto.varint(this.b.length), ...this.b]; }
 }
 
 const le = (n: number, v: number) => Array.from({ length: n }, (_, i) => (v >>> (8 * i)) & 0xff); // little-endian
-const f32 = (v: number) => [...new Uint8Array(new Float32Array([v]).buffer)];
 
+const TPL_FORMAT = [...ENC.encode('vuA(v)A(S(uu))A(S(uuuu))vA(f)'), 0];
 /** TPL image of a ballpoint stroke: "vuA(v)A(S(uu))A(S(uuuu))vA(f)" – width, start point, then point pairs. */
-export function tpl(width: number, pts: Pt[]): number[] {
-  const format = [...new TextEncoder().encode('vuA(v)A(S(uu))A(S(uuuu))vA(f)'), 0];
+export function tpl(width: number, pts: Pt[]): Uint8Array {
   const rest = pts.slice(1);
   if (rest.length % 2) rest.push(rest[rest.length - 1]);
-  const quads = rest.length / 2, body: number[] = [];
-  body.push(...le(2, 2), ...f32(width), ...le(4, quads + 1), ...le(2, 0));
-  for (let i = 0; i < quads; i++) body.push(...le(2, 1));
-  body.push(...le(4, 1), ...f32(pts[0][0]), ...f32(pts[0][1]), ...le(4, quads));
-  for (const [x, y] of rest) body.push(...f32(x), ...f32(y));
-  body.push(...le(2, 1), ...le(4, 0));
-  return [...new TextEncoder().encode('tpl'), 0, ...le(4, 8 + format.length + body.length), ...format, ...body];
+  const quads = rest.length / 2, out = new Uint8Array(8 + TPL_FORMAT.length + 34 + 18 * quads), dv = new DataView(out.buffer);
+  let at = 8 + TPL_FORMAT.length;
+  const u16 = (v: number) => { dv.setUint16(at, v, true); at += 2; }, u32 = (v: number) => { dv.setUint32(at, v, true); at += 4; }, f32 = (v: number) => { dv.setFloat32(at, v, true); at += 4; };
+  out.set(ENC.encode('tpl')); dv.setUint32(4, out.length, true); out.set(TPL_FORMAT, 8);
+  u16(2); f32(width); u32(quads + 1); u16(0);
+  for (let i = 0; i < quads; i++) u16(1);
+  u32(1); f32(pts[0][0]); f32(pts[0][1]); u32(quads);
+  for (const [x, y] of rest) { f32(x); f32(y); }
+  u16(1); u32(0);
+  return out;
 }
 
+// One table for all blocks (a page has thousands of small ones): an entry older than tableBase is from an earlier block and counts as empty.
+const table = new Int32Array(1 << 14);
+let tableBase = 1;
 /** One LZ4 block (greedy matching, 4-byte hash table). Ends like the spec asks: last match starts >= 12 and ends >= 5 bytes before the end. */
 function lz4Block(src: Uint8Array): number[] {
-  const n = src.length, out: number[] = [], table = new Int32Array(1 << 14).fill(-1);
+  const n = src.length, out: number[] = [];
+  if (tableBase > 1e9) { table.fill(0); tableBase = 1; }
+  const base = tableBase;
+  tableBase += n;
   const len = (r: number) => { for (; r >= 255; r -= 255) out.push(255); out.push(r); };
   const seq = (from: number, to: number, mlen = 0, off = 0) => {
     const ll = to - from, ml = mlen ? mlen - 4 : 0;
@@ -292,8 +368,8 @@ function lz4Block(src: Uint8Array): number[] {
   let anchor = 0, i = 0;
   while (i < n - 11) {
     const v = src[i] | (src[i + 1] << 8) | (src[i + 2] << 16) | (src[i + 3] << 24), h = Math.imul(v, -1640531535) >>> 18;
-    const ref = table[h];
-    table[h] = i;
+    const ref = table[h] - base;
+    table[h] = base + i;
     if (ref < 0 || i - ref > 65535 || (src[ref] | (src[ref + 1] << 8) | (src[ref + 2] << 16) | (src[ref + 3] << 24)) !== v) { i++; continue; }
     let m = 4;
     while (i + m < n - 5 && src[ref + m] === src[i + m]) m++;
@@ -306,13 +382,14 @@ function lz4Block(src: Uint8Array): number[] {
 
 /** Apple's framed LZ4 ("bv41" blocks of up to 32 KB, each decodable on its own; "bv4$" end). */
 export function appleLz4(data: ArrayLike<number>): number[] {
-  const all = Uint8Array.from(data as ArrayLike<number>), out: number[] = [], magic = (s: string) => [...new TextEncoder().encode(s)];
+  const all = Uint8Array.from(data as ArrayLike<number>), out: number[] = [], magic = (s: string) => ENC.encode(s);
   for (let at = 0; at < all.length; at += 32768) {
     const chunk = all.subarray(at, at + 32768), block = lz4Block(chunk);
     out.push(...magic('bv41'), ...le(4, chunk.length), ...le(4, block.length));
     for (const b of block) out.push(b);
   }
-  return [...out, ...magic('bv4$')];
+  out.push(...magic('bv4$'));
+  return out;
 }
 
 let counter = 3_653_600;
@@ -337,23 +414,27 @@ function strokeRecords(s: InkStroke, rgba: number[]): number[] {
 const CRC = Array.from({ length: 256 }, (_, i) => { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc32 = (d: Uint8Array) => { let c = 0xffffffff; for (const b of d) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
 
-async function deflate(d: Uint8Array): Promise<Uint8Array | null> {
+export async function deflate(d: Uint8Array, format: 'deflate' | 'deflate-raw' = 'deflate-raw'): Promise<Uint8Array | null> {
   if (typeof CompressionStream === 'undefined') return null; // very old browsers: store the entry
-  return new Uint8Array(await new Response(new Blob([d as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  return new Uint8Array(await new Response(new Blob([d as BlobPart]).stream().pipeThrough(new CompressionStream(format))).arrayBuffer());
 }
 
-export async function zip(files: [string, Uint8Array][]): Promise<Uint8Array> {
-  const body: number[] = [], central: number[] = [];
-  for (const [name, data] of files) {
-    const nm = [...new TextEncoder().encode(name)], crc = crc32(data), off = body.length;
+/** An entry given as a function is made when its turn comes and kept only packed: the ink of many pages is never in memory at once. */
+export async function zip(files: [string, Uint8Array | (() => Uint8Array)][]): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [], central: number[] = [];
+  let off = 0;
+  for (const [name, entry] of files) {
+    const data = typeof entry === 'function' ? entry() : entry;
+    const nm = [...new TextEncoder().encode(name)], crc = crc32(data);
     const z = data.length > 64 ? await deflate(data) : null, packed = z && z.length < data.length ? z : data;
     const head = [...le(2, 20), ...le(2, 0x0800), ...le(2, packed === data ? 0 : 8), ...le(2, 0), ...le(2, 0), ...le(4, crc), ...le(4, packed.length), ...le(4, data.length), ...le(2, nm.length), ...le(2, 0)];
-    body.push(...le(4, 0x04034b50), ...head, ...nm);
-    for (const b of packed) body.push(b);
+    const local = Uint8Array.from([...le(4, 0x04034b50), ...head, ...nm]);
+    parts.push(local, packed);
     central.push(...le(4, 0x02014b50), ...le(2, 20), ...head, ...le(2, 0), ...le(2, 0), ...le(2, 0), ...le(4, 0), ...le(4, off), ...nm);
+    off += local.length + packed.length;
   }
-  const end = [...le(4, 0x06054b50), ...le(2, 0), ...le(2, 0), ...le(2, files.length), ...le(2, files.length), ...le(4, central.length), ...le(4, body.length), ...le(2, 0)];
-  return new Uint8Array([...body, ...central, ...end]);
+  const end = [...le(4, 0x06054b50), ...le(2, 0), ...le(2, 0), ...le(2, files.length), ...le(2, files.length), ...le(4, central.length), ...le(4, off), ...le(2, 0)];
+  return new Uint8Array(await new Blob([...parts, Uint8Array.from([...central, ...end])] as BlobPart[]).arrayBuffer());
 }
 
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -445,16 +526,45 @@ export function withAttachmentSize(events: Uint8Array, size: number): Uint8Array
 
 /** Rewrite the body of every event of one kind (the event's field number: 6 attachment added, 2 the page's paper). */
 function mapEvent(events: Uint8Array, kind: number, fn: (body: Field[]) => Field[]): Uint8Array {
-  const out: number[] = [];
+  return Uint8Array.from(splitLog(events).flatMap((ev) => eventRecord(ev.map((e) => (e.f === kind && e.w === 2 ? { ...e, v: Uint8Array.from(encodeFields(fn(parseFields(e.v)))) } : e)))));
+}
+function splitLog(events: Uint8Array): Field[][] {
+  const out: Field[][] = [];
   for (let at = 0; at < events.length;) {
     let l = 0, m = 1;
     for (;;) { const c = events[at++]; l += (c & 127) * m; m *= 128; if (c < 128) break; }
-    const ev = parseFields(events.subarray(at, at + l)).map((e) => (e.f === kind && e.w === 2 ? { ...e, v: Uint8Array.from(encodeFields(fn(parseFields(e.v)))) } : e));
+    out.push(parseFields(events.subarray(at, at + l)));
     at += l;
-    const body = encodeFields(ev);
-    out.push(...Proto.varint(body.length), ...body);
   }
-  return new Uint8Array(out);
+  return out;
+}
+const eventRecord = (ev: Field[]) => { const body = encodeFields(ev); return [...Proto.varint(body.length), ...body]; };
+
+const LOG_END = { ms: 1787052064647, seq: 1785957087504 }; // time (f10) and running number (f14) of the template's last event
+/**
+ * The log with more pages added, as in the two-page reference file (record.goodnotes, docs/gn-mehrseitig.md): each page has its own
+ * "page added" (54) and "ink changed" (102) event; all pages share one paper event and its attachment. The pages are sorted by
+ * their order key (54: f4.f1, compared as text), not by the index files. The template's page has '4ES6R'.
+ * shortcut: three digits, so keys sort right up to 999 pages; give them more digits if anyone ever writes that much.
+ */
+function addPages(events: Uint8Array, notesIds: string[]): Uint8Array {
+  const log = splitLog(events), text = (s: string) => new TextEncoder().encode(s);
+  const set = (fs: Field[], v: Record<number, ArrayLike<number>>) => fs.map((x) => (x.f in v ? { ...x, v: Uint8Array.from(v[x.f]) } : x));
+  const stamp = () => new Proto().varint(1, 1).varint(2, (Math.random() * 2 ** 32) >>> 0).b; // version and random tag of a value
+  let n = 0;
+  const like = (kind: number, id: string, change: (body: Field[]) => Record<number, ArrayLike<number>>) => {
+    const ev = log.find((e) => e.some((x) => x.f === kind))!, body = parseFields(ev.find((x) => x.f === kind)!.v);
+    const own = { 10: new Uint8Array(new Float64Array([LOG_END.ms + ++n]).buffer), 11: text(crypto.randomUUID().toUpperCase()), 14: Proto.varint(LOG_END.seq + n) };
+    return eventRecord(set(ev, { 1: text(id), [kind]: encodeFields(set(body, { ...own, ...change(body) })) }));
+  };
+  const more = notesIds.flatMap((notesId, i) => {
+    const pageId = notesId.slice(0, -1) + '0', part = (body: Field[], f: number, v: Record<number, ArrayLike<number>>) => encodeFields(set(parseFields(body.find((x) => x.f === f)!.v), v));
+    return [
+      ...like(54, pageId, (b) => ({ 2: text(pageId), 3: part(b, 3, { 2: stamp() }), 4: part(b, 4, { 1: text(`5${String(i + 1).padStart(3, '0')}V`), 2: stamp() }), 17: part(b, 17, { 2: stamp() }) })),
+      ...like(102, notesId, () => ({ 1: text(notesId) })),
+    ];
+  });
+  return Uint8Array.from([...events, ...more]);
 }
 
 /**
@@ -464,32 +574,38 @@ function mapEvent(events: Uint8Array, kind: number, fn: (body: Field[]) => Field
  */
 // Not ours to renew: the same in every reference file (document event f3/f7, and the "PagingViewServiceUpdater:" name).
 const SHARED_IDS = ['5A53E89E-F4C2-4548-8DD3-E9DF9FB4592E', 'E1940363-20DF-415F-9D75-9F6BC464911B'];
+const freshPair = () => crypto.randomUUID().toUpperCase().slice(0, -1); // + '0': the page, + '1': its ink
 function freshIds() {
   // GoodNotes finds a page's ink by id alone: notes id = page id + 1 (so in all five pages of the four reference files,
   // no event links the two). Two unrelated ids left the page without its writing. The pair gets one new id, ending in 0 and 1.
-  const pair = crypto.randomUUID().toUpperCase().slice(0, -1);
+  const pair = freshPair();
   const ids = new Map<string, string>([[PAGE_UUID.slice(0, -1) + '0', pair + '0'], [PAGE_UUID, pair + '1']]);
   const id = (u: string) => (SHARED_IDS.includes(u) ? u : ids.get(u) ?? (ids.set(u, crypto.randomUUID().toUpperCase()), ids.get(u)!));
   const swap = (b: Uint8Array) => Uint8Array.from(String.fromCharCode(...b).replace(/[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}(?!_)/g, id), (c) => c.charCodeAt(0));
   return { id, swap };
 }
 
-/** One page as a .goodnotes document: a GN_A4 page of one of GoodNotes' papers (lay the text out with gnPaper). ink, head (headings), mark (highlighter): '#rrggbb' or 'rgba(…)'. */
-export async function goodnotesFile(page: Page, get: (src: string) => Variant, ink: string, thumbnail?: Uint8Array, head = ink, weight = 0, paper: GnPaper = 'blank', mark = MARK_DEFAULT): Promise<Uint8Array> {
+/** One page, or several in this order, as one .goodnotes document: GN_A4 pages of one of GoodNotes' papers (lay the text out with gnPaper). ink, head (headings), mark (highlighter): '#rrggbb' or 'rgba(…)'. */
+export async function goodnotesFile(page: Page | Page[], get: (src: string) => Variant, ink: string, thumbnail?: Uint8Array, head = ink, weight = 0, paper: GnPaper = 'blank', mark = MARK_DEFAULT): Promise<Uint8Array> {
   const rgba = cssRgba(ink) ?? [0, 0, 0, 1], rgbaHead = cssRgba(head) ?? rgba, rgbaMark = cssRgba(mark) ?? cssRgba(MARK_DEFAULT)!; // a colour we cannot read must not become NaN in the file
   const { id, swap } = freshIds(), pageId = id(PAGE_UUID), attId = id(ATTACHMENT_UUID), pdf = await paperPdf(paper);
-  const notes: number[] = [];
+  const [first, ...rest] = Array.isArray(page) ? page : [page], more = rest.map((p) => ({ p, id: freshPair() + '1' }));
   // a stroke with a NaN in it (a layout slip) is left out: written, it would spoil the whole page
   const sound = (s: InkStroke) => s.pts.length > 0 && Number.isFinite(s.w) && s.pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
-  for (const s of inkStrokes(page, get, weight)) if (sound(s)) notes.push(...strokeRecords(s, s.missing ? MISSING_RGBA : s.mark ? rgbaMark : s.accent ? rgbaHead : rgba));
+  const strokes = (p: Page) => () => {
+    const notes: number[] = [];
+    for (const s of inkStrokes(p, get, weight)) if (sound(s)) notes.push(...strokeRecords(s, s.missing ? MISSING_RGBA : s.mark ? rgbaMark : s.accent ? rgbaHead : rgba));
+    return new Uint8Array(notes);
+  };
   return zip([
     ['document.info.pb', new Uint8Array()],
     ['index.search.pb', swap(b64(TEMPLATE.search))],
-    ['index.notes.pb', swap(b64(TEMPLATE.notes))],
+    ['index.notes.pb', Uint8Array.from([...swap(b64(TEMPLATE.notes)), ...more.flatMap((m) => new Proto().string(1, m.id).string(2, `notes/${m.id}`).record())])],
     [`search/${pageId}`, new Uint8Array([0x04, 0x10, 0x01, 0x1a, 0x00])],
     [`search/${attId}`, b64(TEMPLATE.attSearch)],
-    [`notes/${pageId}`, new Uint8Array(notes)],
-    ['index.events.pb', swap(withPaper(withAttachmentSize(b64(TEMPLATE.events), pdf.length), paper))],
+    [`notes/${pageId}`, strokes(first)],
+    ...more.map((m): [string, () => Uint8Array] => [`notes/${m.id}`, strokes(m.p)]),
+    ['index.events.pb', addPages(swap(withPaper(withAttachmentSize(b64(TEMPLATE.events), pdf.length), paper)), more.map((m) => m.id))],
     ...(thumbnail ? [['thumbnail.jpg', thumbnail] as [string, Uint8Array]] : []),
     ['index.attachments.pb', swap(b64(TEMPLATE.attachments))],
     [`attachments/${attId}`, pdf],

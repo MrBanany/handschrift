@@ -30,13 +30,15 @@ export function components(bin: Uint8Array, w: number, h: number) {
 export function zhangSuen(bin: Uint8Array, w: number, h: number): Uint8Array {
   const img = Uint8Array.from(bin);
   const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : img[y * w + x]);
+  let ink: number[] = []; // only what is still ink is looked at: most of a picture is empty
+  for (let i = 0; i < img.length; i++) if (img[i]) ink.push(i);
   let changed = true;
   while (changed) {
     changed = false;
     for (let pass = 0; pass < 2; pass++) {
       const del: number[] = [];
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        if (!img[y * w + x]) continue;
+      for (const i of ink) {
+        const x = i % w, y = (i - x) / w;
         // plain numbers, no array per pixel: this runs over every letter when the app starts
         const N = at(x, y - 1), NE = at(x + 1, y - 1), E = at(x + 1, y), SE = at(x + 1, y + 1);
         const S = at(x, y + 1), SW = at(x - 1, y + 1), W = at(x - 1, y), NW = at(x - 1, y - 1);
@@ -46,10 +48,10 @@ export function zhangSuen(bin: Uint8Array, w: number, h: number): Uint8Array {
         const a = (NE & ~N) + (E & ~NE) + (SE & ~E) + (S & ~SE) + (SW & ~S) + (W & ~SW) + (NW & ~W) + (N & ~NW);
         if (a !== 1) continue;
         if (pass === 0 ? N * E * S || E * S * W : N * E * W || N * S * W) continue;
-        del.push(y * w + x);
+        del.push(i);
       }
       for (const i of del) img[i] = 0;
-      if (del.length) changed = true;
+      if (del.length) { changed = true; ink = ink.filter((i) => img[i]); }
     }
   }
   return img;

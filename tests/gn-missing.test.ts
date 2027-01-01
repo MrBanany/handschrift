@@ -6,7 +6,7 @@ import { readGoodnotes } from './gn-reader';
 
 const K = 132 / 25.4; // GoodNotes units per mm
 
-// A tiny handwriting with a vertical bar for every letter of "abnx" – no "^".
+// A tiny handwriting with a vertical bar for every letter of "abnx" – no "#".
 const bar = (key: string, i: number): Variant => {
   const w = 20, h = 60, alpha = new Uint8Array(w * h);
   for (let y = 5; y < 50; y++) for (let x = 8; x < 12; x++) alpha[y * w + x] = 255;
@@ -18,8 +18,8 @@ const S: Settings = { xh: 3, lineH: 10, margin: 15, pageW: 210, pageH: 297, hast
 
 describe('GoodNotes export with a missing character', () => {
   it('marks it with a red box where the picture shows one, instead of leaving it out', async () => {
-    const res = layout('n x^b', lib, S);
-    expect([...res.missing]).toEqual(['^']);
+    const res = layout('n x#b', lib, S);
+    expect([...res.missing]).toEqual(['#']);
     const page = res.pages[0], [box] = page.missing;
 
     const gn = readGoodnotes(await goodnotesFile(page, (src) => bySrc.get(src)!, '#203040'));

@@ -1,7 +1,7 @@
 // Files under assets/ carry a hash of their content in the name, so a stored one is never outdated: cache first, no waiting.
 // The page itself: network first for a new version, but a slow connection only gets PATIENCE ms before the stored page opens.
 // One cache per build (vite.config.ts puts a hash of index.html in the name): a new version fills a new cache
-// and deletes the old ones, so the cache cannot grow with every deploy (a full cache makes Safari clear IndexedDB too).
+// and deletes the old ones (not scan-wartet and blatt-wartet: the files src/scan/ui.ts and src/sheet/ui.ts keep while the AI works), so the cache cannot grow with every deploy (a full cache makes Safari clear IndexedDB too).
 const CACHE = 'handschrift-__BUILD__';
 const ASSETS = '__ASSETS__'.split(','); // everything in assets/, filled in by vite.config.ts
 const PATIENCE = 1500;
@@ -9,13 +9,15 @@ const PATIENCE = 1500;
 const precache = async () => {
   const cache = await caches.open(CACHE);
   const page = await fetch('./', { cache: 'no-cache' });
+  if (!page.ok) throw new Error(`page: ${page.status}`);
   const files = [...(await page.clone().text()).matchAll(/(?:src|href)="(\.\/[^"]+)"/g)].map((m) => m[1]);
+  await Promise.all([...new Set([...files, ...ASSETS])].map((f) => cache.add(f).catch((e) => { if (files.includes(f) && f.includes('/assets/')) throw e; }))); // a missing extra must not stop the update, a missing script must
   await cache.put('./', page);
-  await Promise.all([...new Set([...files, ...ASSETS])].map((f) => cache.add(f).catch(() => {}))); // a missing file must not stop the update
 };
-self.addEventListener('install', (e) => e.waitUntil(precache().catch(() => {}).then(() => self.skipWaiting())));
+// Connection lost on the way: the install fails, the old version with its complete cache stays, and the browser tries again at the next start.
+self.addEventListener('install', (e) => e.waitUntil(precache().then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(
-  caches.keys().then((names) => Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)))).then(() => self.clients.claim()),
+  caches.keys().then((names) => Promise.all(names.filter((n) => n !== CACHE && n !== 'scan-wartet' && n !== 'blatt-wartet').map((n) => caches.delete(n)))).then(() => self.clients.claim()),
 ));
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return; // other origins (e.g. the GoatCounter script gc.zgo.at and its count requests) go straight to the network, never cached
@@ -26,6 +28,7 @@ self.addEventListener('fetch', (e) => {
   const fresh = () => fetch(page ? new Request(e.request.url, { cache: 'no-cache' }) : e.request).then((res) => {
     // the page is stored without its query: a handed-over ?text=… must not pile up in the cache
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(page ? e.request.url.split('?')[0] : e.request, copy)); }
+    if (page && res.status >= 500) throw new Error(`page: ${res.status}`); // the server is down for a moment: the stored page opens instead of its error page
     return res;
   });
   if (!page && new URL(e.request.url).pathname.includes('/assets/')) { e.respondWith(stored().then((r) => r || fresh())); return; }

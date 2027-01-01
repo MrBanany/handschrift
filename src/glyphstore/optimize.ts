@@ -1,14 +1,20 @@
 import { MM, XH } from '../template/layout';
-import { penWidth, widen } from './pen';
+import { madeDot, madeWidth, penWidth, widen } from './pen';
 import type { Variant } from './types';
 
 const xhPx = XH * MM;
 // Characters whose ink should end on the baseline (no descenders). No z: in German school cursive it has a tail below the line.
 const SITS = /^[a-eh-ik-orstuvwxäöüA-IK-PR-ZÄÖÜ0-9.:!?]+$/u;
-// Punctuation that sits on the line: always pulled all the way down; a floating colon or full stop looks wrong at once.
-const PUNCT = /^[.:!?]$/u;
+// Punctuation and digits sit on the line: always pulled all the way down; a floating colon or a number on steps looks wrong at once.
+const PUNCT = /^[.:!?0-9]$/u;
+/** A letter may keep standing this far off the line at gentle strength (x-heights); more shows as a word on steps. */
+const FLOAT = 0.06;
+// Ticks, not dots, however short they were written.
+export const QUOTE = /^["'„“”‚‘’]$/u;
 // Ink exactly one x-height tall (no ascenders, descenders or dots): their heights should match each other.
 const XLET = /^[acemnorsuvwx]+$/u;
+// The other kinds of characters that stand side by side at one height: a 2 next to a 3, an ß towering over the h.
+const TALL = [/^[0-9]$/, /^[A-Z]$/, /^[bdfhklß]$/];
 
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
 
@@ -41,12 +47,17 @@ export const copy = <T extends object>(o: T, change: Partial<T> = {}): T =>
 
 // Widening is the slow part and the sliders re-run optimize(): remember results per glyph, delta and dot size (rounded).
 const widened = new WeakMap<Uint8Array, Map<string, Uint8Array>>();
-function widenCached(v: Variant, delta: number, dot: number): Uint8Array {
-  const key = `${Math.round(delta * 20)}/${Math.round(dot * 4)}`;
+/** dot: diameter of the dots; made: the width the strokes are to be drawn with, also where the bitmap cannot follow that far (signs written with a much thicker pen). */
+function widenCached(v: Variant, delta: number, dot: number, made: number): Uint8Array {
+  const key = `${Math.round(delta * 20)}/${Math.round(dot * 4)}/${Math.round(made * 20)}`;
   let m = widened.get(v.alpha);
   if (!m) widened.set(v.alpha, m = new Map());
   let a = m.get(key);
-  if (!a) m.set(key, a = widen(v, Math.round(delta * 20) / 20, Math.round(dot * 4) / 4).alpha);
+  if (!a) {
+    m.set(key, a = widen(v, Math.round(delta * 20) / 20, QUOTE.test(v.key) ? 0 : Math.round(dot * 4) / 4).alpha);
+    madeDot.set(a, dot);
+    if (made) madeWidth.set(a, made);
+  }
   return a;
 }
 
@@ -67,7 +78,7 @@ function evenPen(vs: Variant[], amount: number): Variant[] {
     return lazy({
       ...v, strokeW: v.strokeW * f,
       entry: v.entry && { ...v.entry, w: v.entry.w * f }, exit: v.exit && { ...v.exit, w: v.exit.w * f },
-    }, 'alpha', () => widenCached(v, d, 3.4 * goal)); // dots about 3.4 pen widths across
+    }, 'alpha', () => widenCached(v, d, Math.min(13, 1 + 2 * goal), w && w + (goal - w) * amount)); // dots a good two pen widths across
   });
 }
 
@@ -81,16 +92,19 @@ export const DEFAULT_LETTER_GAP = 0.16;
  * up to 1.5 = strong (only used after the writer approved it per character):
  * - letters that float above or sink below the baseline are pulled back to it,
  * - variants of one character are evened out in size; far-off ones are left out (at least two stay),
- * - small letters (a, e, n, o …) are brought to one common height, so words don't look bumpy,
+ * - small letters (a, e, n, o …) are brought to one common height, so words don't look bumpy; digits, capitals and tall letters each to theirs,
  * - the writer's own letter spacing is learned from the pairs that are not joined.
  */
 export function optimize(vs: Variant[], strength = 1): Tuned {
   const s = Math.max(0, Math.min(1.5, strength)), full = Math.min(1, s);
   if (s === 0) return { variants: vs, excluded: new Set(), letterGap: null };
   const fixed = vs.map((v) => {
-    if (!SITS.test(v.key)) return v;
     const { bottom } = inkRows(v);
-    return bottom < 0 ? v : { ...v, baseline: v.baseline + (PUNCT.test(v.key) ? 1 : full) * (bottom - v.baseline) };
+    // letters with a tail may reach below the line, but none (a ß without one) may float above it
+    if (!SITS.test(v.key) && !(/^\p{L}$/u.test(v.key) && bottom < v.baseline - 0.12 * xhPx)) return v;
+    if (bottom < 0) return v;
+    const rest = PUNCT.test(v.key) ? 0 : Math.max(-FLOAT * xhPx, Math.min(FLOAT * xhPx, (1 - full) * (v.baseline - bottom)));
+    return { ...v, baseline: bottom + rest };
   });
 
   const excluded = new Set<string>();
@@ -100,12 +114,19 @@ export function optimize(vs: Variant[], strength = 1): Tuned {
   const keyH = new Map([...sizes].map(([key, size]) => [key, median(size.map((x) => x.h))]));
   const xHeights = [...keyH].filter(([k, h]) => XLET.test(k) && h > 0).map(([, h]) => h);
   const common = xHeights.length >= 3 ? median(xHeights) : NaN;
+  const tall = TALL.map((re) => { const hs = [...keyH].filter(([k, h]) => re.test(k) && h > 0).map(([, h]) => h); return hs.length >= 3 ? median(hs) : NaN; });
+  /** Towards the usual height of its kind; at gentle strength too it ends up within 6 % of it. */
+  const toTall = (key: string, mh: number) => {
+    const r = tall[TALL.findIndex((re) => re.test(key))] / mh;
+    return r > 0 && Number.isFinite(r) ? Math.max(0.94 * r, Math.min(1.06 * r, 1 + (r - 1) * 0.6 * s)) : 1;
+  };
 
   const scaled = new Map<string, number>();
   for (const [key, size] of sizes) {
     const group = byKey.get(key)!;
     const mh = keyH.get(key)!, mw = median(size.map((x) => x.w));
-    const toCommon = XLET.test(key) && common > 0 && mh > 0 ? 1 + (common / mh - 1) * 0.6 * s : 1;
+    const toCommon = XLET.test(key) && common > 0 && mh > 0 ? 1 + (common / mh - 1) * 0.6 * s
+      : key === '|' && keyH.get('(')! > mh ? Math.min(1.6, keyH.get('(')! / mh) : toTall(key, mh); // H(0|4): a short bar reads as a comma
     for (const x of size) {
       const k = (group.length >= 2 && x.h > 0 ? 1 + (mh / x.h - 1) * 0.6 * s : 1) * toCommon;
       scaled.set(x.v.src, k);

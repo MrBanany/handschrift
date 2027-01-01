@@ -289,7 +289,7 @@ describe('goodnotes export', () => {
     near(ends(c), [60, 50, 90, 50]);
     expect(c.pts.length).toBeGreaterThan(3); // the curve keeps points in between, all inside its hull
     for (const [x, y] of c.pts) { expect(x / K).toBeGreaterThanOrEqual(59.99); expect(x / K).toBeLessThanOrEqual(90.01); expect(y / K).toBeGreaterThan(40); expect(y / K).toBeLessThan(60); }
-    near([a.width / K, b.width / K, c.width / K], [0.3, 0.4, 0.3]);
+    near([a.width / K, b.width / K, c.width / K], [0.3, 0.4, 0.3].map((w) => 0.885 * w)); // as thick as in the picture (gn-pruefer.test.ts)
     near(a.rgba, [0x20 / 255, 0x30 / 255, 0x40 / 255, 1]);
     near(b.rgba, [0xc0 / 255, 0x20 / 255, 0x10 / 255, 1]); // headings in their own colour
     near(glyph.rgba, a.rgba);

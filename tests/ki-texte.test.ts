@@ -3,6 +3,7 @@ import type { GlyphMeta } from '../src/glyphstore/types';
 import { SYMBOLS } from '../src/glyphstore/symbols';
 import { SUB, SUB_LETTERS, SUP, SUP_LETTERS, clean } from '../src/renderer/clean';
 import { layout, type Settings } from '../src/renderer/layout';
+import { flat } from '../src/renderer/latex';
 import { ANSWERS } from './ki-answers';
 import { MEHR } from './ki-mehr';
 
@@ -19,7 +20,7 @@ describe('realistic AI answers', () => {
   for (const [name, answer] of Object.entries(ANSWERS)) {
     it(`${name}: no LaTeX left over, nothing runs off the page`, () => {
       const out = clean(answer, has);
-      expect(out.replace(/\u001b[^\u001c\n]*\u001c→/g, '→')).not.toMatch(/\[A-Za-z]|\\|\{|\}|\u001[bc]/); // backslashes, braces, our own placeholders (an arrow's label is allowed)
+      expect(out.replace(/\u001b[^\u001c\n]*\u001c→/g, '→').replace(/\{[\d, ]+\}/g, '')).not.toMatch(/\[A-Za-z]|\\|\{|\}|\u001[bc]/); // backslashes, braces (but a set {1, 2}), our own placeholders (an arrow's label is allowed)
       expect(out).not.toMatch(/\$(?!\s*\d|\s*\/)/); // a "$" only as a currency sign
       expect(out).not.toMatch(/(?:frac|sqrt|text|boxed|begin|binom|displaystyle|quad)\b|\bend\b/); // "end" alone: "grundlegend" is German
       const chars = new Set([...out].filter((c) => !/[\s\u0001-\u001f]/.test(c)));
@@ -36,7 +37,7 @@ describe('realistic AI answers', () => {
 
 // What went wrong with these before (ki-mehr.ts): each line one fix
 describe('AI answer details', () => {
-  const c = (k: keyof typeof MEHR) => clean(MEHR[k], has);
+  const c = (k: keyof typeof MEHR) => clean(MEHR[k], has), words = (k: keyof typeof MEHR) => flat(c(k)).replace(/\u0010/g, ' ');
   it('code block: written as it stands, indents kept', () => {
     expect(c('gemini_code_python')).toContain('# Liste anlegen\nzahlen = [3, 1, 2]\n## Sortieren');
     expect(c('gemini_code_python')).toContain('def __init__(self):\n\u0018return self.x * 2');
@@ -55,12 +56,13 @@ describe('AI answer details', () => {
     expect(c('gpt_align')).toContain('2x + y = 7 (1)\nx - y = 2 (2)');
     expect(c('gpt_align')).toContain('3x = 9 ⇒ x = 3\n');
     expect(c('frac_fliesstext')).toContain('\u00111\u00122\u0013-Wert');
-    expect(c('gemini_cases_und_lim')).toContain('lim(n → ∞)');
+    expect(words('gemini_cases_und_lim')).toContain('lim(n → ∞)');
+    expect(words('gemini_cases_und_lim')).toContain('x², für x < 0; 2x, für x ≥ 0');
     expect(c('siunitx')).toBe('Gegeben: v = 12 m/s, m = 1,5 kg, T = 20 °C\nGesucht: p in kg·m/s\np = m · v = 18 kg·m/s\ng = 9,81 m/s², V = 2 cm³, 3·10⁸');
     expect(c('chemie_gleichungen')).toContain('CaO + CO₂ ↑');
     expect(c('chemie_gleichungen')).toContain('Fe(OH)₃ ↓');
     expect(c('chemie_gleichungen')).toContain('c = 0,1 mol/L');
-    expect(c('gpt_latex_pfeile')).toBe('a > 0 ⇔ f ist steigend\nA ↔ B, x ← y\nx ≥ 0 und y ≤ 1\nAB = (1; 2)\n∫∫_A f dA und ∫_C F · ds');
+    expect(words('gpt_latex_pfeile')).toBe('a > 0 ⇔ f ist steigend\nA ↔ B, x ← y\nx ≥ 0 und y ≤ 1\nVektor AB = (1; 2)\n∫∫_A f dA und ∫_C F · ds');
   });
   it('Markdown: escapes, setext and closing-hash headings, italic inside a word', () => {
     expect(c('markdown_escapes')).toBe('5 * 3 = 15\n1. Platz: Anna\nPreis - Rabatt = Endpreis\na₁ und 50% und R&D');

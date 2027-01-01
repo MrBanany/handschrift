@@ -80,6 +80,13 @@ describe('text style analysis', () => {
     expect(s.letterGap).toBeGreaterThan(0.15); expect(s.letterGap).toBeLessThan(0.25); // 0.6 mm / 3 mm
   });
 
+  it('does not take columns and the space around formulas for word gaps', () => {
+    const line = (i: number) => ({ page: 0, baseline: 9 * (i + 1), xh: 1, gaps: [0.2, 0.2, 0.2, 1.1, 0.2, 0.2, 1.2, 0.2, ...(i % 2 ? [7, 9] : [])] });
+    const s = summarize(Array.from({ length: 8 }, (_, i) => line(i)))!;
+    expect(s.wordGap).toBeLessThan(1.3); // was 7
+    expect(s.letterGap).toBeCloseTo(0.2, 1);
+  });
+
   it('gives up instead of guessing on too little text', () => {
     expect(splitGaps([1, 1, 1])).toBeNull();
     expect(summarize([])).toBeNull();

@@ -61,5 +61,5 @@ describe('page bottom', () => {
         }
       }
     }
-  });
+  }, 30_000); // about 3 s on its own, longer while other tests run
 });

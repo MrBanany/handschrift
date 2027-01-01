@@ -35,6 +35,10 @@ function distTo(feature: Uint8Array, w: number, h: number): Float32Array {
 }
 
 const cache = new WeakMap<Uint8Array, number>();
+/** Bitmaps evened out by optimize() and the pen width (px) they were made to have; the lines drawn from them take it over. */
+export const madeWidth = new WeakMap<Uint8Array, number>();
+/** … and the diameter (px) their dots are to be drawn with: a colon as thick as the full stop beside it. */
+export const madeDot = new WeakMap<Uint8Array, number>();
 
 /**
  * Pen width of a glyph in px: ink area / length of the centre line. Dots (i, ä, : …) are left out, they are no pen stroke;
@@ -49,18 +53,22 @@ export function penWidth(v: Variant): number {
   const { labels, comps } = components(bin, w, h);
   const len = new Float64Array(comps.length), ink = new Float64Array(comps.length);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { // faint edge pixels belong to the stroke next to them
+    if (!v.alpha[y * w + x]) continue;
     let c = labels[y * w + x];
     for (let dy = -1; dy <= 1 && c < 0; dy++) for (let dx = -1; dx <= 1 && c < 0; dx++) {
       if (x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h) c = labels[(y + dy) * w + x + dx];
     }
     if (c >= 0) ink[c] += v.alpha[y * w + x] / 255;
   }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (!sk[y * w + x]) continue;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const nx = x + dx, ny = y + dy;
-      if ((dx || dy) && nx >= 0 && ny >= 0 && nx < w && ny < h && sk[ny * w + nx]) len[labels[y * w + x]] += Math.hypot(dx, dy) / 2;
-    }
+  // On slanted lines the centre line has steps: without their corners every pixel has just its two neighbours, and the links between them add up to the length.
+  const on = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? sk[y * w + x] : 0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (sk[y * w + x]) {
+    const l = on(x - 1, y), r = on(x + 1, y), u = on(x, y - 1), d = on(x, y + 1);
+    if (l + r === 1 && u + d === 1 && !on(x + (l ? 1 : -1), y + (u ? 1 : -1))) sk[y * w + x] = 0;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (sk[y * w + x]) {
+    const r = on(x + 1, y), l = on(x - 1, y), d = on(x, y + 1); // every link once
+    len[labels[y * w + x]] += r + d + Math.SQRT2 * ((on(x + 1, y + 1) && !r && !d ? 1 : 0) + (on(x - 1, y + 1) && !l && !d ? 1 : 0));
   }
   let L = 0, A = 0;
   comps.forEach((_, c) => { if (len[c] >= 10) { L += len[c]; A += ink[c]; } });
@@ -110,14 +118,17 @@ export function widen(v: Variant, delta: number, dotGoal = 0): Variant {
     comps.forEach((c, id) => {
       const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
       if (bw > DOT || bh > DOT) return;
-      const d = Math.max(-(Math.min(bw, bh) - 4) / 2, -3, Math.min(2, (dotGoal - Math.sqrt(bw * bh)) / 2)); // never thinner than 4 px
+      let d = Math.max(-(Math.min(bw, bh) - 4) / 2, -3, Math.min(2, (dotGoal - Math.sqrt(bw * bh)) / 2)); // never thinner than 4 px
       if (Math.abs(d) < 0.3) return;
-      const x0 = Math.max(0, c.x0 - 4), y0 = Math.max(0, c.y0 - 4), x1 = Math.min(w - 1, c.x1 + 4), y1 = Math.min(h - 1, c.y1 + 4);
+      const x0 = Math.max(0, c.x0 - 6), y0 = Math.max(0, c.y0 - 6), x1 = Math.min(w - 1, c.x1 + 6), y1 = Math.min(h - 1, c.y1 + 6);
       const lw = x1 - x0 + 1, lh = y1 - y0 + 1, local = new Uint8Array(lw * lh);
       for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) local[y * lw + x] = labels[(y + y0) * w + x + x0] === id ? 1 : 0;
       fillHoles(local, lw, lh); // a hollow dot (a ring) would fall apart when shrunk
       if (local.reduce((n, b) => n + b, 0) < 0.55 * bw * bh) return; // a hook or curl, not a blob: leave it
       const sd = signedDist(local, lw, lh);
+      let gap = Infinity; // to the letter below: a dot that touches it is none any more
+      for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) { const l = labels[(y + y0) * w + x + x0]; if (l >= 0 && l !== id) gap = Math.min(gap, -sd[y * lw + x]); }
+      if (d > 0) d = Math.max(0, Math.min(d, gap - delta - 3));
       for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
         const l = labels[(y + y0) * w + x + x0];
         if (l < 0 || l === id) alpha[(y + y0) * w + x + x0] = soft(sd[y * lw + x], d);

@@ -75,6 +75,9 @@ export function measureLines(img: Raster, pxPerMm: number, page = 0): LineMeasur
   return out;
 }
 
+/** Wider than anyone's word gap (x-heights): such a value comes from columns and formulas in the notes, and the letter gap is then a mix, too. */
+export const WIDE = 2.5;
+
 /** Split gaps into letter gaps and word gaps (Otsu threshold on the 1-D values). */
 export function splitGaps(gs: number[]): { letter: number; word: number } | null {
   const g = [...gs].sort((a, b) => a - b);
@@ -106,10 +109,10 @@ export function summarize(lines: LineMeasure[]): TextStyle | null {
   const unit = median(ds);
   let span = 0, steps = 0;
   for (const d of ds) { const k = Math.round(d / unit); if (k >= 1 && k <= 3) { span += d; steps += k; } }
-  const split = splitGaps(lines.flatMap((l) => l.gaps.map((g) => g / l.xh)));
+  const split = splitGaps(lines.flatMap((l) => l.gaps.map((g) => g / l.xh)).filter((g) => g < WIDE + 1));
   return {
     xh, lineH: span / steps, lines: lines.length,
-    ...(split && { wordGap: Math.min(3, Math.max(0.4, split.word)), letterGap: Math.min(0.8, Math.max(0.03, split.letter)) }),
+    ...(split && split.word < WIDE && { wordGap: Math.max(0.4, split.word), letterGap: Math.min(0.8, Math.max(0.03, split.letter)) }),
   };
 }
 

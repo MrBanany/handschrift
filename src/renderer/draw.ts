@@ -1,5 +1,5 @@
 import { sampleConnector } from '../connectors/connect';
-import { glyphLines } from '../export/goodnotes';
+import { evenWidth, glyphLines } from '../export/goodnotes';
 import type { Variant } from '../glyphstore/types';
 import type { Page } from './layout';
 
@@ -35,6 +35,7 @@ export function drawPage(page: Page, o: DrawOpts, variant: (src: string) => Vari
   }
   const W = Math.max(1, Math.round(Wmm * px)), H = Math.max(1, Math.round(Hmm * px));
   const extra = o.weight * 0.05 * px; // thicker pen: every stroke wider by 2 x extra
+  const even = evenWidth(page, variant);
 
   /** One colour layer: these glyphs and connectors into an alpha mask, coloured once. accent null = all ink. */
   const layer = (accent: boolean | null, colour: string) => {
@@ -44,12 +45,13 @@ export function drawPage(page: Page, o: DrawOpts, variant: (src: string) => Vari
     // Letters are drawn as smooth pen strokes (the glyph's centre lines, as in the GoodNotes file), not stamped as bitmaps:
     // sharp at every size and zoom instead of a blurred, stair-stepped scan.
     ic.lineCap = ic.lineJoin = 'round';
-    for (const { g, m, accent: a } of page.glyphs) {
+    for (const p of page.glyphs) {
+      const { g, m, accent: a } = p;
       if (accent !== null && !!a !== accent) continue;
-      const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+      const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), f = even(p);
       ic.setTransform(m[0] * px, m[1] * px, m[2] * px, m[3] * px, (m[4] - ox) * px, (m[5] - oy) * px);
       for (const line of glyphLines(variant(g.src))) {
-        ic.lineWidth = line.w + (2 * extra) / (k * px);
+        ic.lineWidth = line.w * f + (2 * extra) / (k * px);
         ic.beginPath();
         line.pts.forEach(([x, y], i) => (i ? ic.lineTo(x, y) : ic.moveTo(x, y)));
         if (line.pts.length === 1) ic.lineTo(line.pts[0][0] + 0.01, line.pts[0][1]);

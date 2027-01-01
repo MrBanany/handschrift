@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { EMPH, HEAD, MARK, STRUCT, SUB, SUB_LETTERS, clean } from '../src/renderer/clean';
-import { chem } from '../src/renderer/latex';
+import { chem, flat } from '../src/renderer/latex';
+
+/** Formulas the layout draws (limits, matrices …), in words. */
+const words = (x: string) => flat(x).replace(/\u0010/g, ' ');
 
 describe('clean pasted AI text', () => {
   const has = (ch: string) => /[\p{L}\p{N} .,:!?'"\-–>]/u.test(ch);
@@ -30,7 +33,7 @@ describe('clean pasted AI text', () => {
     expect(clean('x^4', (c) => c !== '⁴')).toBe('x^4');
     expect(clean('$10^{-3}$ m, s^-1', () => true)).toBe('10⁻³ m, s⁻¹');
     expect(clean('$x^n$, $e^{2x}$, $a_n$, snake_case, file_name', () => true)).toBe('xⁿ, e²ˣ, aₙ, snake_case, file_name');
-    expect(clean('$\\lim_{x \\to 0}$, $\\sum_{i=1}^{n} i$, $\\sqrt[3]{8}$, $\\vec{v}$', () => true)).toBe('lim(x → 0), Σ(i=1 bis n) i, \u00073\u001d8\u001e, v');
+    expect(words(clean('$\\lim_{x \\to 0}$, $\\sum_{i=1}^{n} i$, $\\sqrt[3]{8}$, $\\vec{v}$', () => true))).toBe('lim(x → 0), Σ(i=1 bis n) i, ³√8, Vektor v');
     expect(clean('$\\ce{H2O(l) + NaCl(aq) ->[Kat] X}$', () => true)).toBe('H₂O(l) + NaCl(aq) \u001bKat\u001c→ X'); // label above the arrow
     // long and very long arrows keep their length for the layout
     expect(clean('A --> B ---> C ==> D $\\longrightarrow$ E -> F', () => true)).toBe('A \u0001→ B \u001f→ C \u0001⇒ D \u0001→ E → F');
@@ -38,9 +41,9 @@ describe('clean pasted AI text', () => {
     expect(clean('Mindmap: Thema\n- A --> B\n- C ->[Kat] D', () => true)).not.toMatch(/[\u0001\u001b\u001f]/); // a mind map writes its arrows as letters (\u001c is its own separator)
     expect(clean('a [b] {c}', (c) => !'[]{}'.includes(c))).toBe('a (b) (c)'); // brackets the writer lacks
   });
-  it('turns tables into lines and keeps nested bullets indented', () => {
-    const [b, e] = EMPH, all = () => true;
-    expect(clean('| Stoff | Formel |\n|---|:---:|\n| Wasser | H2O |\nDanach', all)).toBe(`${b}Stoff – Formel${e}\nWasser – H₂O\nDanach`);
+  it('keeps tables as rows of cells and keeps nested bullets indented', () => {
+    const all = () => true;
+    expect(clean('| Stoff | Formel |\n|---|:---:|\n| Wasser | H2O |\nDanach', all)).toBe('Stoff \uF707 Formel \uF708\nWasser \uF707 H₂O \uF708\nDanach');
     expect(clean('- eins\n  - zwei\n    - drei', all)).toBe('• eins\n\u0018- zwei\n\u0018\u0018- drei');
     // pasted without line breaks: lines and headings come back, with room before each topic and after a boxed result
     const flat = 'Mathe: BruchrechnungAddition: Nenner zuerst gleichnamig machen.Aufgabe 1: $\\boxed{x}$Chemie: Wichtige IonenKationen sind positiv geladen, zum Beispiel $\\ce{Al^3+}$Anionen sind negativ.';
@@ -51,9 +54,9 @@ describe('clean pasted AI text', () => {
   it('turns LaTeX and chemistry from AI answers into writable characters', () => {
     const all = () => true;
     expect(clean('$\\frac{a+b}{2} \\cdot \\sqrt{x} \\approx 3,5 \\pm 0,1$', all)).toBe('\u0011a+b\u00122\u0013 · \u0007\u001dx\u001e ≈ 3,5 ± 0,1');
-    expect(clean('\\[ v = \\frac{\\Delta s}{\\Delta t} \\]', all)).toBe('v = \u0011Δ\u0010s\u0012Δ\u0010t\u0013');
-    // a fraction inside a fraction stays on one line, one under a root is stacked (the root is drawn around it); punctuation stays attached
-    expect(clean('$\\frac{\\frac{1}{2}}{3}$, $\\sqrt{\\frac{a}{b}}$', all)).toBe('\u00111/2\u00123\u0013, \u0007\u001d\u0010\u0011a\u0012b\u0013\u0010\u001e');
+    expect(clean('\\[ v = \\frac{\\Delta s}{\\Delta t} \\]', all)).toBe('v = \u0011Δs\u0012Δt\u0013');
+    // a fraction inside a fraction is stacked too, one under a root is stacked (the root is drawn around it); punctuation stays attached
+    expect(clean('$\\frac{\\frac{1}{2}}{3}$, $\\sqrt{\\frac{a}{b}}$', all)).toBe('\uf709nest\uf70a\u0010\u0011\u00111\u00122\u0013\u0010\u00123\u0013\uf70b, \u0007\u001d\u0010\u0011a\u0012b\u0013\u0010\u001e');
     expect(clean('Winkel $90^\\circ$, $x^{2}$, $\\text{km}^2$', all)).toBe('Winkel 90°, x², km²');
     expect(clean('$\\ce{6CO2 + 6H2O -> C6H12O6 + 6O2}$', all)).toBe('6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂');
     expect(clean('CO2 und H2SO4 auf A4, MP3, Ca(OH)2', all)).toBe('CO₂ und H₂SO₄ auf A4, MP3, Ca(OH)₂');
@@ -62,10 +65,10 @@ describe('clean pasted AI text', () => {
   });
   it('writes matrices, aligned lines, task lists and fraction characters', () => {
     const all = () => true;
-    expect(clean('$\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$', all)).toBe('(1 2; 3 4)');
+    expect(words(clean('$\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$', all))).toBe('(1 2; 3 4)');
     expect(clean('$$\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}$$', all)).toBe('a = b\nc = d');
-    expect(clean('- [ ] offen\n- [x] fertig\n~~alt~~ neu', all)).toBe('• offen\n✓ fertig\nalt neu');
-    expect(clean('$\\begin{cases} 1 & x > 0 \\\\ 0 & sonst \\end{cases}$', all)).toBe('1, x > 0; 0, sonst');
+    expect(clean('- [ ] offen\n- [x] fertig\n~~alt~~ neu', all)).toBe('• offen\n✓ fertig\n\uf709strike\uf70aalt\uf70b neu');
+    expect(words(clean('$\\begin{cases} 1 & x > 0 \\\\ 0 & sonst \\end{cases}$', all))).toBe('1, x > 0; 0, sonst');
     expect(clean('½ Liter', all)).toBe('\u00111\u00122\u0013 Liter');
     expect(clean('$x_{i,j}$', all)).toBe('x_{i,j}');
   });
@@ -78,9 +81,9 @@ describe('clean pasted AI text', () => {
   it('writes German decimal commas {,} and \\% from AI answers', () => {
     expect(clean(String.raw`$g = 9{,}81\,\text{m/s}^2$, $20\%$`, () => true)).toBe('g = 9,81 m/s², 20%');
   });
-  it('keeps the empty lines around tables, quotes and code fences, and underlines the real header row', () => {
-    const [b, e] = EMPH, all = () => true;
-    expect(clean('Titel\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nDanach', all)).toBe(`Titel\n\n${b}A – B${e}\n1 – 2\n\nDanach`);
+  it('keeps the empty lines around tables, quotes and code fences', () => {
+    const all = () => true;
+    expect(clean('Titel\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nDanach', all)).toBe('Titel\n\nA \uF707 B \uF708\n1 \uF707 2 \uF708\n\nDanach');
     expect(clean('Text\n\n> Zitat\n\nEnde', all)).toBe('Text\n\nZitat\n\nEnde');
     expect(clean('Text\n\n```py\nx = 1\n```\n\nEnde', all)).toBe('Text\n\nx = 1\n\nEnde');
   });
@@ -106,14 +109,14 @@ describe('clean pasted AI text', () => {
   });
   it('writes binom, set symbols, spacing commands and style switches without leaving their names', () => {
     const all = () => true;
-    expect(clean(String.raw`$\binom{n}{k}$, $A \cap B$, $x \in \mathbb{R}$, $\forall x$`, all)).toBe('(n über k), A ∩ B, x ∈ R, ∀ x');
+    expect(words(clean(String.raw`$\binom{n}{k}$, $A \cap B$, $x \in \mathbb{R}$, $\forall x$`, all))).toBe('(n über k), A ∩ B, x ∈ ℝ, ∀ x');
     expect(clean(String.raw`$\displaystyle a\quad b$, $\textbf{fett}$, $\frac12$, $\sqrt2$`, all)).toBe('a b, fett, \u00111\u00122\u0013, \u0007\u001d2\u001e');
-    expect(clean(String.raw`$\xrightarrow{\text{Kat.}}$, $\overset{!}{=}$`, all)).toBe('\u001bKat.\u001c→ , =');
+    expect(clean(String.raw`$\xrightarrow{\text{Kat.}}$, $\overset{!}{=}$`, all)).toBe('\u001bKat.\u001c→ , \uF709over\uF70A=\uF70A\uF70A!\uF70B');
   });
-  it('writes the limits of an evaluation bar in words and x_{1,2} with small digits', () => {
+  it('keeps the limits of an evaluation bar, and writes x_{1,2} with small digits', () => {
     const all = () => true;
-    expect(clean(String.raw`$\left[x^3\right]_0^2$`, all)).toBe('[x³] von 0 bis 2');
-    expect(clean(String.raw`$\left.\frac{x^2}{2}\right|_0^1$`, all)).toBe('\u0011x²\u00122\u0013 | von 0 bis 1');
+    expect(words(clean(String.raw`$\left[x^3\right]_0^2$`, all))).toBe('[x³] von 0 bis 2');
+    expect(words(clean(String.raw`$\left.\frac{x^2}{2}\right|_0^1$`, all))).toBe('x²/2 | von 0 bis 1');
     expect(clean('$x_{1,2}$', all)).toBe('x₁,₂');
   });
   it('reads NH4+ as ammonium (subscript) but Ca2+ as a charge, with state symbols behind it', () => {
@@ -141,15 +144,17 @@ describe('clean pasted AI text', () => {
   it('removes the space before a punctuation mark when an emoji in between is dropped', () => {
     expect(clean('Beispiel 🐍: Text 🌱 hier 🌱.', (c) => !/\p{Extended_Pictographic}/u.test(c))).toBe('Beispiel: Text hier.');
   });
-  it('turns tables without outer pipes into lines too', () => {
-    const [b, e] = EMPH;
-    expect(clean('Stoff | Formel\n--- | :---:\nWasser | H2O\nSalz | NaCl |\nDanach', () => true)).toBe(`${b}Stoff – Formel${e}\nWasser – H₂O\nSalz – NaCl\nDanach`);
+  it('keeps tables without outer pipes too, and writes one with a single or too many columns as lines', () => {
+    expect(clean('| A |\n|---|\n| 1 |', () => true)).not.toContain('\uF707');
+    expect(clean(`|${'x|'.repeat(13)}\n|${'-|'.repeat(13)}\n|${'1|'.repeat(13)}`, () => true)).not.toContain('\uF707');
+    expect(clean('| A | **B** |\n|:-:|-|\n| 1 |\n| 1 | 2 | 3 |', () => true)).toBe('A \uF707 B \uF708\n1 \uF707 \uF708\n1 \uF707 2 3 \uF708'); // missing and surplus cells
+    expect(clean('Stoff | Formel\n--- | :---:\nWasser | H2O\nSalz | NaCl |\nDanach', () => true)).toBe('Stoff \uF707 Formel \uF708\nWasser \uF707 H₂O \uF708\nSalz \uF707 NaCl \uF708\nDanach');
     expect(clean('x |-3 und a | b\nkeine Tabelle', () => true)).toBe('x | -3 und a | b\nkeine Tabelle');
   });
   it('copes with Gemini (4-space lists, indented tables) and ChatGPT (\\( \\), \\xrightarrow) habits', () => {
     const all = () => true;
     expect(clean('* a\n    * b\n        * c', all)).toBe('• a\n\u0018- b\n\u0018\u0018- c');
-    expect(clean('  | A | B |\n  | :-- | :-- |\n  | 1 | 2 |', all)).toBe('\u0002A – B\u0003\n1 – 2');
+    expect(clean('  | A | B |\n  | :-- | :-- |\n  | 1 | 2 |', all)).toBe('A \uF707 B \uF708\n1 \uF707 2 \uF708');
     expect(clean(String.raw`Mit \( x = 2 \), dann \(A \xrightarrow{\text{Kat}} B\)`, all)).toBe('Mit x = 2, dann A \u001bKat\u001c→ B');
   });
   it('keeps Geg./Ges. and writes |:2 notes with room after the bar', () => {

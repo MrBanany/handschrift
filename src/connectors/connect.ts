@@ -27,7 +27,7 @@ export function connectionModel(lib: Library) {
     }
   }
   const rate = (s?: [number, number]) => (s && s[1] ? s[0] / s[1] : undefined);
-  const global = gn ? gc / gn : 0.6;
+  const global = gn ? gc / gn : 0; // letters written one by one say nothing about joins: no guessed strokes (joined-up writing has its own tick)
 
   return (a: string, b: string): number => {
     if (!isLetter(a) || !isLetter(b)) return 0;

@@ -53,6 +53,15 @@ describe('Backup: Export → Löschen → Import', () => {
     expect(await loadSet('Anna')).toHaveLength(2); // das Original bleibt unberührt
   });
 
+  it('ein tiefes Komma (Tinte ganz unter der Linie) lässt sich zurückladen', async () => {
+    await saveMany('Komma', [{ ...glyph('k-1', ',', 3), baseline: -1 }]);
+    const file = fileOf(await exportBackup('Komma'));
+    await deleteSet('Komma');
+    await importBackup(file);
+    expect((await loadSet('Komma'))[0].baseline).toBe(-1);
+    await deleteSet('Komma');
+  });
+
   it('beschädigte Datei schreibt nichts', async () => {
     const bad = new File([JSON.stringify({ format: 'handschrift', sets: [{ set: 'Gut', variants: [] }, { set: 'Kaputt', variants: [{ src: 's', key: 'a', w: 2, h: 2, alpha: 'AA==' }] }] })], 'bad.json');
     await expect(importBackup(bad)).rejects.toThrow('beschädigt');
@@ -102,6 +111,7 @@ describe('Geteilte Dateien prüfen (P5)', () => {
   it('NaN-Baseline, Baseline absurd, riesiges w, schiefer Anker, falscher scale', async () => {
     await refused({ ...ok(), baseline: null }); // JSON macht aus NaN null
     await refused({ ...ok(), baseline: 9999 });
+    await refused({ ...ok(), baseline: -9999 });
     await refused({ ...ok(), w: 1e9 });
     await refused({ ...ok(), entry: { x: 500, y: 1, dx: 1, dy: 0, w: 1 } });
     await refused({ ...ok(), scale: 50 });

@@ -23,6 +23,7 @@ describe('study-sheet blocks', () => {
       .toEqual([`${b}Merke:${e} a² + b² = c² ${NOTE}`, `gilt im rechtwinkligen Dreieck. ${NOTE}`, '', 'Text']);
   });
   it('ends a note box at a list or heading too, not only at an empty line', () => {
+    expect(markBlocks('**Merke:**\n\n- eins\n- zwei\n\nText')).toBe(`**Merke:**  ${NOTE}\n- eins ${NOTE}\n- zwei ${NOTE}\n\nText`);
     expect(markBlocks('Merke: eins\nzwei\n- Punkt\nDefinition: drei\n## Neu')).toBe(`**Merke:** eins ${NOTE}\nzwei ${NOTE}\n- Punkt\n**Definition:** drei ${NOTE}\n## Neu`);
   });
   it('marks Cornell notes: heading, cue | notes rows with further note lines, the summary', () => {

@@ -101,6 +101,9 @@ export const quickBoxes = (have: Set<string>): Box[] => {
   for (const b of TEMPLATE_PAGES.flat()) if (!first.has(b.key)) first.set(b.key, b);
   return QUICK_KEYS.filter((k) => !have.has(k)).map((k) => first.get(k)!);
 };
+/** One more sample of characters that are there already: for each key the first box the handwriting has not used (`used`: the sources of its samples). */
+export const moreBoxes = (keys: string[], used: Set<string>): Box[] =>
+  keys.flatMap((k) => TEMPLATE_PAGES.flat().find((b) => b.key === k && !used.has(b.id)) ?? []);
 /** Index of the page with arrows and symbols. */
 export const SYMBOL_PAGE = TEMPLATE_PAGES.findIndex((p) => p[0].key === SYMBOL_KEYS[0]);
 /** Pages with the joined-up writing extras (the last ones). */

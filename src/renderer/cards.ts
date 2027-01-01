@@ -66,7 +66,9 @@ export function markBlocks(text: string): string {
       }
     } else if (n) {
       out.push(`**${n[1]}:** ${n[2].trim()} ${NOTE}`);
-      for (; !ends(lines[j]) && !LIST.test(lines[j]); j++) out.push(`${lines[j].trimEnd()} ${NOTE}`); // the box is the paragraph, not the list after it
+      const bare = !n[2].trim(); // "Merke:" alone on its line: what follows is the note, also a list and also after one empty line
+      if (bare && !lines[j]?.trim() && !ends(lines[j + 1])) j++;
+      for (; !ends(lines[j]) && (bare || !LIST.test(lines[j])); j++) out.push(`${lines[j].trimEnd()} ${NOTE}`); // otherwise the box is the paragraph, not the list after it
       i = j - 1;
       continue;
     }

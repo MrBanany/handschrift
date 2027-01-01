@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SYMBOLS } from '../src/glyphstore/symbols';
 import { SUB, SUB_LETTERS, SUP, SUP_LETTERS, clean, tidy } from '../src/renderer/clean';
 import { CARD } from '../src/renderer/cards';
+import { flat } from '../src/renderer/latex';
 import { GEMINI } from './ki-gemini';
 
 const extra = new Set([...SUP, ...SUB, '⁺', '⁻', ...Object.values(SUP_LETTERS), ...Object.values(SUB_LETTERS), ...Object.keys(SYMBOLS), '⇌', '–', '€']);
@@ -21,6 +22,7 @@ describe('Gemini answers', () => {
   it('keeps real sentences that start like an intro but stand in the middle of the text', () => {
     expect(tidy('Titel\n\nHier ist der Beweis:\n\nText')).toBe('Titel\n\nHier ist der Beweis:\n\nText');
     expect(tidy('Hier ist ein Satz.')).toBe('Hier ist ein Satz.'); // nothing else to keep: leave it
+    expect(tidy('Gerne! 😊 Hier ist die Lösung deiner Gleichung:\n\n---\n\n## A\n\nx = 3\n\n---\n\nSoll ich dir noch einen Weg zeigen?\n## B\n\ny = 2')).toBe('---\n\n## A\n\nx = 3\n\n\n## B\n\ny = 2');
     expect(tidy('Gerne!\n\n## Titel\n\n- a\n\nIch hoffe, das hilft!')).toBe('## Titel\n\n- a');
   });
   it('removes citation markers glued to words, [cite: n] and odd spaces', () => {
@@ -34,10 +36,10 @@ describe('Gemini answers', () => {
     expect(out).toContain('N₂ + 3 H₂ ⇌ 2 NH₃');
     expect(out).not.toMatch(/```|\\|text/);
   });
-  it('turns units, tables and sub-scripts of a physics answer into plain lines', () => {
+  it('turns units, tables and sub-scripts of a physics answer into plain lines and cells', () => {
     const out = plain(GEMINI.gemini_physik);
-    expect(out).toContain('Fallhöhe – h – 20 m');
-    expect(out).toContain('Erdbeschleunigung – g – 9,81 m/s²');
+    expect(out).toContain('Fallhöhe  h  20 m');
+    expect(out).toContain('Erdbeschleunigung  g  9,81 m/s²');
     expect(out).toContain('R = 4,7 kΩ');
     expect(out).toContain('(20°C)');
   });
@@ -57,10 +59,10 @@ describe('Gemini answers', () => {
     const out = plain(GEMINI.gemini_mathe_funktion);
     expect(out).toContain('S(2 | -1)');
     expect(out).toContain('x₁,₂');
-    expect(out).toContain('lim(x → ∞) f(x) = ∞');
+    expect(flat(clean(GEMINI.gemini_mathe_funktion, has)).replace(/\u0010/g, ' ')).toContain('lim(x → ∞) f(x) = ∞');
     expect(out).not.toMatch(/\\|begin|aligned|mathbb/);
   });
   it('escaped characters: 20\\%, \\$5, R\\&D, \\{1, 2\\}', () => {
-    expect(clean(String.raw`20\% mehr, \$5 und \$10, R\&D, $M = \{1, 2\}$`, has)).toBe('20% mehr, $5 und $10, R&D, M = (1, 2)');
+    expect(clean(String.raw`20\% mehr, \$5 und \$10, R\&D, $M = \{1, 2\}$`, has)).toBe('20% mehr, $5 und $10, R&D, M = {1, 2}');
   });
 });

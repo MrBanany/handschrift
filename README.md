@@ -14,6 +14,9 @@ Deine Handschrift-Proben liegen nur im Browser-Speicher deines Geräts und komme
    Mehrere Handschriften sind möglich; unter **Schreiben** umschalten.
    Pfeile und Symbole (→ ⇒ ≈ ✓ ² …) stehen auf der letzten Seite; *nur Pfeile & Symbole* lädt sie einzeln.
    Mit demselben Namen importiert, kommen sie zu den vorhandenen Zeichen dazu.
+   Oder aus fertigen Notizen: **Handschriften** → *Aus GoodNotes-Notizen übernehmen*. Seiten als PDF exportieren, mit dem Prompt aus der App
+   von ChatGPT, Gemini oder Claude abschreiben lassen, Antwort einfügen. Die App schneidet die Buchstaben auf dem Gerät aus, zeigt sie zur
+   Kontrolle und fragt danach nur noch die Zeichen ab, die auf den Seiten fehlen.
 4. Unter **Handschriften** → *Zeichen*: Kontrolle. Schlechte Varianten antippen und löschen.
 5. **Schreiben**: Text einfügen. KI-Antworten werden automatisch umgewandelt (Markdown, Formeln, Pfeile, Chemie).
    Strukturformeln: `[[Ethanol]]` (Name) oder `[[CCO]]` (SMILES), z. B. die KI bitten:
@@ -44,6 +47,8 @@ Jeder Push auf `main` baut und veröffentlicht die App automatisch auf GitHub Pa
 
 Module: `template/` (Vorlage), `import/` (PDF/Bild laden), `segmentation/` (Passermarken, Ausschneiden, Skelett, Ein-/Austritt),
 `glyphstore/` (IndexedDB mit mehreren Handschriften, Backup, Optimieren, Muster), `connectors/` (Verbindungswahrscheinlichkeit, Bézier-Verbindungen),
+`scan/` (Buchstaben aus fertigen Notizen: Prompt, Antwort der KI lesen, Wörter und Buchstaben finden),
+`sheet/` (Arbeitsblatt ausfüllen, zurzeit aus: `SHEETS` in `main.ts`; Felder suchen, Prompt, Antwort der KI lesen, in die Felder schreiben, PDF),
 `renderer/` (Layout mit Variation, Zeichnen), `export/` (PNG, PDF, `.goodnotes`, Teilen, Zwischenablage).
 
 Die GoodNotes-Vorlage in `src/export/goodnotes-template.ts` stammt aus [InkLift](https://github.com/yellowHatpro/InkLift) (MIT-Lizenz, Ashutosh Aswal).

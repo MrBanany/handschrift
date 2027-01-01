@@ -1,34 +1,49 @@
 import './style.css';
+import { foreign, grow } from './glyphstore/grow';
+import { MORE, isDerived } from './scan/derive';
+import { removeMade } from './glyphstore/db';
 import { DEFAULT_SET, deleteSet, exportAll, exportBackup, freeName, importBackup, isDirty, listSets, loadSet, markDirty, markSaved, remove, renameSet, saveMany, staleSets } from './glyphstore/db';
+import { penWidth } from './glyphstore/pen';
 import { DEFAULT_LETTER_GAP, lazy, merge, optimize, reviewKeys, type Decision, type Tuned } from './glyphstore/optimize';
-import { SAMPLE_SET, SAMPLES, isSample, sampleOf, sampleVariants } from './glyphstore/sample';
+import { SAMPLE_SET, SAMPLE_VERSION, SAMPLES, isSample, sampleOf, sampleVariants } from './glyphstore/sample';
 import { symbolVariants } from './glyphstore/symbols';
 import type { Variant } from './glyphstore/types';
 import { copyPng, download, shareFiles, toPng } from './export/png';
 import { toPdf } from './export/pdf';
 import { forEachPage } from './export/pages';
-import { fitSize } from './renderer/fit';
-import { GN_A4, gnHint, gnPaper, goodnotesFile } from './export/goodnotes';
+import { fileName } from './export/name';
+import { fitSize, smallest } from './renderer/fit';
+import { GN_A4, glyphLines, gnHint, gnPaper, goodnotesFile } from './export/goodnotes';
 import { loadPdfjs, pagesOf } from './import/load';
 import { paint, setupPencil } from './import/pencil';
 import { drawGuides } from './import/guides';
+import { sampleLine, setupScan } from './scan/ui';
+import { betaGate } from './beta';
+import { breather } from './breathe';
+import { openStart } from './start';
 import { drawPage, type Background, type DrawOpts } from './renderer/draw';
 import { DEFAULT_WORD_GAP, glyphAt, layout, profile, swapVariant, type Page, type Settings } from './renderer/layout';
 import { extractBox, extractPage } from './segmentation/extract';
 import { clean } from './renderer/clean';
-import { measureLines, mergeStyles, summarize, type LineMeasure, type TextStyle } from './segmentation/style';
+import { fromClipboard } from './renderer/paste';
+import { measureLines, mergeStyles, summarize, type LineMeasure, type TextStyle, WIDE } from './segmentation/style';
 import { AI_PROMPT } from './prompt';
 import { TEXT_MAX, takeText } from './handover';
 import { iosSafariHint } from './install';
-import { openTour } from './tour';
 import { count, countExport } from './count';
-import { CELL, CURSIVE_KEYS, CURSIVE_PAGES, MM, PAIRS, SINGLES, SYMBOL_KEYS, SYMBOL_PAGE, TEMPLATE_PAGES, WORDS } from './template/layout';
+import { CELL, CURSIVE_KEYS, CURSIVE_PAGES, MM, PAIRS, QUICK_KEYS, SINGLES, SYMBOL_KEYS, SYMBOL_PAGE, TEMPLATE_PAGES, WORDS, moreBoxes, quickBoxes } from './template/layout';
+import { add as addSheet, parse as parseSheets, title as sheetTitle, when } from './verlauf';
 
 const FORMATS: Record<string, { w: number; h: number }> = { a4: { w: 210, h: 297 }, a4q: { w: 297, h: 210 }, a5: { w: 148, h: 210 } };
 const pageSize = () => FORMATS[$<HTMLInputElement>('page').value] ?? FORMATS.a4;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const EXPORT_PX_PER_MM = 12; // ~300 dpi
+
+/** localStorage.setItem that survives a full storage: writing and exporting must go on. false = not stored. */
+function keep(key: string, value: string) {
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
+}
 
 let toastTimer = 0;
 function toast(msg: string) {
@@ -48,7 +63,10 @@ let bySrc = new Map<string, Variant>();
 let lib = new Map<string, Variant[]>();
 let style: TextStyle | null = null; // learned from free-text notes, per handwriting
 
-const loadStyle = () => { style = active ? JSON.parse(localStorage.getItem(`style:${active}`) ?? 'null') : null; };
+const loadStyle = () => {
+  style = active ? JSON.parse(localStorage.getItem(`style:${active}`) ?? 'null') : null;
+  if (style?.wordGap && style.wordGap >= WIDE) { delete style.wordGap; delete style.letterGap; } // learned wrong before 2027
+};
 
 let strongest: Tuned | null = null;
 /** Strongest pass, shown in the review sheet. Made when first needed: it costs as much as the normal one. */
@@ -62,16 +80,28 @@ function rebuild() {
   // Symbols the set lacks (arrows, +, =, ✓ …) are drawn as pen strokes, so pasted AI answers come out complete.
   // A sample's ² ³ are its font's printed exponents (tiny, in Druckschrift a mere tick): left out, so they are written from its own digits like every other exponent.
   const own = sampleOf(active) ? tuned.variants.filter((v) => !'²³'.includes(v.key)) : tuned.variants;
-  const all = [...own, ...symbolVariants(own)];
+  const all = [...own, ...symbolVariants(own), ...foreign(own, raw)];
   for (const v of all) lazy(v, 'prof', () => profile(v.alpha, v.w, v.h, v.baseline));
   bySrc = new Map(all.map((v) => [v.src, v]));
   lib = new Map();
   for (const v of all) lib.set(v.key, [...(lib.get(v.key) ?? []), v]);
+  drawPick();
   schedule();
+  warm(own); // not the drawn signs: hundreds, and a text uses a handful
   const gone = missingCard();
   $('missingManage').replaceChildren(...(gone ? [gone] : []));
   gridStale = true;
   refreshGrid();
+}
+let warming = 0;
+/** The letters' centre lines and outlines, a few at a time while nothing else happens: else the first long text works them all out at once, and the page hangs. */
+function warm(all: Variant[]) {
+  clearInterval(warming);
+  let i = 0;
+  warming = window.setInterval(() => {
+    for (const end = performance.now() + 8; i < all.length && performance.now() < end; i++) { void all[i].prof; glyphLines(all[i]); }
+    if (i >= all.length) clearInterval(warming);
+  }, 40);
 }
 let gridStale = false;
 /** The Zeichen tab is hundreds of little pictures: only drawn when it is open. */
@@ -81,22 +111,37 @@ function refreshGrid() {
   renderGrid();
 }
 
+let start: ReturnType<typeof openStart> | null = null; // the first-start page, while it is open
+
+let setNo = 0; // the last handwriting asked for wins, also over a sample that is still being made
 async function useSet(name: string) {
+  const my = ++setNo;
   const sample = sampleOf(name);
-  if (sample && !sets.includes(name)) {
-    toast(`${sample.label} wird erzeugt …`);
+  const old = sets.includes(name) && localStorage.getItem(`sample:${name}`) !== SAMPLE_VERSION;
+  if (sample && (old || !sets.includes(name))) {
+    if (!start) toast(`${sample.label} wird erzeugt …`); // at the first start it is made behind the start page
     // takes a few seconds: don't keep saying "Keine ausgewählt" / "Noch keine Handschrift" meanwhile
-    if (!active) { $<HTMLSelectElement>('set').options[0].text = 'Muster wird erzeugt …'; $('empty').hidden = true; }
-    try { await saveMany(name, await sampleVariants(sample)); }
-    catch (e) { renderSets(); return toast(`Muster konnte nicht erzeugt werden: ${(e as Error).message}`); }
+    if (!active) { $('setLabel').textContent = 'Muster wird erzeugt …'; $('empty').hidden = true; }
+    try {
+      const made = await sampleVariants(sample), now = new Set(made.map((v) => v.src));
+      await saveMany(name, made, old ? (await loadSet(name)).map((v) => v.src).filter((s) => !s.startsWith('pen:') && !now.has(s)) : []); // letters the user wrote into it stay
+      localStorage.setItem(`sample:${name}`, SAMPLE_VERSION);
+    }
+    catch (e) { if (my !== setNo) return; if (!old) { renderSets(); return toast(`Muster konnte nicht erzeugt werden: ${(e as Error).message}`); } } // the one from before still writes
     if (sample.cursive) localStorage.setItem(`cursive:${name}`, '1');
     sets = await listSets();
+    if (my !== setNo) return renderSets();
   }
   const before = active;
   active = sets.includes(name) ? name : '';
   overrides.clear();
   localStorage.setItem('set', active);
-  raw = active ? await loadSet(active) : [];
+  const got = active ? await loadSet(active) : [];
+  // the pen widths rebuild() needs, measured in bites: all at once they hold up the page for a second on an old iPad
+  const rest = breather(40);
+  for (const v of got) { penWidth(v); await rest(); }
+  if (my !== setNo) return;
+  raw = got;
   loadStyle();
   if (style && before && before !== active) applyStyle(style); // another person's notes: their size and line spacing
   renderStyle();
@@ -110,13 +155,17 @@ function renderSets() {
   sel.replaceChildren(...(active ? [] : [new Option('Keine ausgewählt', '', true, true)]),
     ...names.map((n) => new Option(sampleOf(n)?.label ?? n, n, false, n === active)));
   if (!active) sel.options[0].disabled = true;
+  $('setLabel').textContent = sel.selectedOptions[0]?.text ?? '';
 
   $('sets').replaceChildren(...(sets.length ? sets.map((name) => {
     const li = document.createElement('li');
     const label = document.createElement('span');
     label.className = 'name';
-    label.textContent = name;
-    li.append(label);
+    label.textContent = sampleOf(name)?.label ?? name;
+    const strip = document.createElement('div');
+    strip.className = 'strip';
+    strip.dataset.set = name;
+    li.append(strip, label);
     if (name === active) {
       const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = 'aktiv';
       const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: cursive() });
@@ -133,6 +182,7 @@ function renderSets() {
       button('Umbenennen', async () => {
         const to = prompt(`Neuer Name für „${name}“:`, name)?.trim();
         if (!to || to === name) return;
+        if (isSample(to)) return toast(`„${to}“ heißt schon eine Muster-Handschrift. Nimm bitte einen anderen Namen.`); // it would be taken for the sample and made anew
         try { await renameSet(name, to); } catch (e) { return toast((e as Error).message); }
         sets = await listSets();
         await useSet(name === active ? to : active);
@@ -158,6 +208,26 @@ function renderSets() {
     nameField.value = active && !isSample(active) ? active : DEFAULT_SET;
     nameField.dataset.auto = '1';
   }
+  void fillStrips();
+}
+
+/** A line in each handwriting of the list. Only while the list is open: every handwriting has to be read for it. */
+async function fillStrips() {
+  if (!$('manage').classList.contains('on')) return;
+  for (const strip of document.querySelectorAll<HTMLElement>('.strip:empty')) {
+    try { const c = sampleLine(await loadSet(strip.dataset.set!), 280, ['So schreibe ich.', 'so schreibe ich', 'hallo', 'abc']); if (c && !strip.firstChild) strip.append(c); } catch { /* only an extra */ }
+  }
+}
+
+/** The picker shows the handwriting itself, not only its name. */
+function drawPick() {
+  const c = $<HTMLCanvasElement>('setInk'), text = ['Hallo', 'hallo', 'abc'].find((t) => [...t].every((ch) => lib.has(ch)));
+  c.hidden = !text;
+  if (!text) return;
+  const page = layout(text, lib, { xh: 3, lineH: 10, margin: 2, pageW: 60, pageH: 16, hasty: 0.2, seed: 1, letterGap: tuned.letterGap, cursive: cursive() }).pages[0];
+  const ink = drawPage(page, { pxPerMm: 12, ink: '#1c2340', weight: 0, background: 'transparent', pageW: 60, pageH: 16, lineH: 10, margin: 2, crop: true }, (src) => bySrc.get(src)!);
+  c.width = ink.width; c.height = ink.height;
+  c.getContext('2d')!.drawImage(ink, 0, 0);
 }
 
 /** Backup file(s) via the share sheet (Dateien, iCloud, AirDrop, Mail …); a plain download where sharing isn't available. */
@@ -204,6 +274,7 @@ const NUM = ['hasty', 'xh', 'lineH', 'margin', 'weight', 'seed', 'optimize'] as 
 const saved = JSON.parse(localStorage.getItem('settings') ?? '{}');
 if (saved.v !== 2) delete saved.optimize; // v2: optimizing starts at "leicht" instead of the old default "mittel"
 for (const id of [...NUM, 'ink', 'headInk', 'markInk', 'background', 'page']) if (saved[id] !== undefined) $<HTMLInputElement>(id).value = saved[id];
+if (localStorage.getItem('text') === null) $('text').addEventListener('focus', (e) => (e.target as HTMLTextAreaElement).select(), { once: true }); // typing replaces the example
 $<HTMLTextAreaElement>('text').value = localStorage.getItem('text') ?? 'Hallo, das ist ein Test meiner Handschrift.\nEs sieht hoffentlich echt aus!';
 
 // Clamp to the input's limits: a stored 0 line spacing once froze the page for good.
@@ -248,7 +319,7 @@ function settings() {
     ink: $<HTMLInputElement>('ink').value, head: $<HTMLInputElement>('headInk').value || undefined, mark: $<HTMLInputElement>('markInk').value || undefined,
     weight: n('weight'), background: $<HTMLInputElement>('background').value as Background,
   };
-  localStorage.setItem('settings', JSON.stringify({
+  keep('settings', JSON.stringify({
     ...s, ...o, optimize: n('optimize'), letterGap: undefined, wordGap: undefined, cursive: undefined, bridges: undefined, v: 2,
     page: $<HTMLInputElement>('page').value, headInk: $<HTMLInputElement>('headInk').value, markInk: $<HTMLInputElement>('markInk').value, head: undefined, mark: undefined,
   }));
@@ -271,7 +342,7 @@ function laidOut(s: Settings, text = $<HTMLTextAreaElement>('text').value, swaps
 // shortcut: letter swaps are counted from the start of the whole text, so a marked part gets none, until swaps are stored per word.
 function exportText() {
   const a = $<HTMLTextAreaElement>('text'), part = a.value.slice(a.selectionStart, a.selectionEnd);
-  return part.trim() ? { text: part, whole: false } : { text: a.value, whole: true };
+  return part.trim() && part !== a.value ? { text: part, whole: false } : { text: a.value, whole: true };
 }
 let lastSel = '';
 function selectionNote() {
@@ -297,12 +368,16 @@ function renderAll(pxPerMm: number, mode: 'page' | 'ink' | 'clip') {
   return { ...res, paper, draw: (i: number) => drawPage(res.pages[i], opts, (src) => bySrc.get(src)!) };
 }
 
-let timer = 0, gen = 0, urls: string[] = [];
-let ready: { kind: string; files: File[]; asked?: boolean } | null = null; // rendered export, kept if the share sheet needs a second tap
-function schedule() { ready = null; clearTimeout(timer); timer = window.setTimeout(preview, 150); }
+let timer = 0;
+let sheets: { lib: typeof lib; of: Map<string, HTMLElement> } = { lib, of: new Map() }; // the pages on show, by what is on them
+let making = false; // one at a time: a second tap while the file is made would share twice
+let ready: { kind: string; files: File[] } | null = null; // rendered export, kept if the share sheet needs a second tap
+let edits = 0;
+function schedule() { edits++; ready = null; clearTimeout(timer); timer = window.setTimeout(preview, 150); }
 
 const EAGER_PAGES = 2;
 /** The size before the last fit, so the same button can undo it. */
+let fitTimer = 0;
 let fitted: { from: number; to: number } | null = null;
 const mm = (v: number) => String(v).replace(".", ",");
 let io: IntersectionObserver | null = null, lastW = 0;
@@ -319,7 +394,23 @@ function paperUrl(paper: DrawOpts) {
   return paperCache.url;
 }
 
-function preview() {
+/** Empty text box: pasting is the one main button, and the export buttons step back. */
+function blankState() {
+  const blank = !$<HTMLTextAreaElement>('text').value.trim();
+  $('write').classList.toggle('blank', blank);
+  $('pasteText').classList.toggle('primary', blank);
+}
+$('text').addEventListener('focus', () => $('text').parentElement!.classList.add('open')); // small screens: the box is compact until it is edited
+for (const [id, d] of [['sizeDown', -0.2], ['sizeUp', 0.2]] as const) $(id).onclick = () => {
+  const xh = $<HTMLInputElement>('xh');
+  xh.value = (n('xh') + d).toFixed(1); // the slider clamps it
+  xh.dispatchEvent(new Event('input'));
+};
+
+let drawing = 0; // the last preview asked for wins
+async function preview() {
+  const my = ++drawing, from = lib, rest = breather();
+  blankState();
   for (const out of document.querySelectorAll<HTMLOutputElement>('output[data-for]')) out.value = FORMAT[out.dataset.for!](n(out.dataset.for!));
   for (const [attr, id] of SEGS) {
     const v = $<HTMLInputElement>(id).value;
@@ -337,39 +428,62 @@ function preview() {
   if (!raw.length) { $('missing').hidden = true; return; }
   lastW = box.clientWidth;
   const px = Math.min(6, Math.max(2, (lastW * devicePixelRatio) / pageSize().w)); // 6 px/mm is sharp enough on screen
-  const { pages, draw, paper, missing } = renderAll(px, 'ink');
+  let all: ReturnType<typeof renderAll>;
+  try { all = renderAll(px, 'ink'); } catch { return toast('Dieser Text lässt sich gerade nicht schreiben. Die Seite zeigt noch den alten.'); } // never a silent old page
+  const { pages, draw, paper, missing } = all, old = sheets.lib === lib ? sheets.of : new Map<string, HTMLElement>(), look = JSON.stringify([paper, px]);
+  // typing at the end of a long text leaves the pages before as they are: kept, not drawn again
+  const keys = pages.map((p) => look + JSON.stringify([p.glyphs.map(({ g, m, accent }) => [g.src, m, accent]), p.connectors, p.missing, p.lines, p.marks]));
+  // Writing and drawing in bites; the page on show changes only at the end, in one go.
+  const url = paperUrl(paper), inks: HTMLCanvasElement[] = [];
+  for (let i = 0; i < Math.min(EAGER_PAGES, pages.length); i++) {
+    if (old.get(keys[i])?.firstChild) continue;
+    await rest();
+    if (my !== drawing || lib !== from) return inks.forEach((c) => { c.width = 0; }); // a newer preview is under way
+    inks[i] = draw(i);
+  }
+  await rest();
+  if (my !== drawing || lib !== from) return inks.forEach((c) => { c.width = 0; });
   shown = pages;
   $('pageCount').textContent = pages.length === 1 ? '1 Seite' : `${pages.length} Seiten`;
   if (fitted && $<HTMLInputElement>('xh').value !== String(fitted.to)) fitted = null; // size changed by hand: nothing to undo
-  $('fitNote').hidden = !fitted && pages.length < 2;
-  $('fitText').textContent = fitted ? `Eingepasst: Schrift ${mm(fitted.from)} → ${mm(fitted.to)} mm.` : `Der Text braucht ${pages.length} Seiten.`;
+  // offered only if it works; three pages never fit on one
+  clearTimeout(fitTimer);
+  if (fitted || pages.length !== 2) $('fitNote').hidden = !fitted;
+  else fitTimer = window.setTimeout(() => { const { s } = settings(); $('fitNote').hidden = layout(clean($<HTMLTextAreaElement>('text').value, (ch) => lib.has(ch)), lib, { ...s, xh: smallest(s.xh) }).pages.length > 1; }, 400);
+  $('fitText').textContent = fitted ? `Eingepasst: Schrift ${mm(fitted.from)} → ${mm(fitted.to)} mm.` : 'Der Text braucht 2 Seiten.';
   $('fit').textContent = fitted ? 'Rückgängig' : 'Auf eine Seite einpassen';
-  const my = ++gen;
-  urls.forEach((u) => URL.revokeObjectURL(u));
-  urls = [];
+  const stale = [...sheets.of.values()];
+  sheets = { lib, of: new Map() };
   io?.disconnect();
   io = new IntersectionObserver((hits) => hits.forEach((h) => {
     if (h.isIntersecting) { io!.unobserve(h.target); fill(h.target as HTMLElement); }
   }), { rootMargin: '600px 0px' });
-  const url = paperUrl(paper);
   // Paper underneath (one shared image), ink on top as its own transparent layer. The first pages are drawn now,
   // the others only when they get near the screen.
   const fill = (sheet: HTMLElement) => {
-    if (my !== gen) return;
-    const i = Number(sheet.dataset.i), ink = draw(i);
+    const i = Number(sheet.dataset.i), ink = inks[i] ?? draw(i);
+    delete inks[i];
     sheet.append(ink);
     // As an image the ink can be long-pressed → Kopieren, or dragged into GoodNotes, on the iPad.
     toPng(ink).then((b) => {
-      if (my !== gen) return;
+      if (!sheet.isConnected) return; // replaced meanwhile
       const img = new Image();
       img.src = URL.createObjectURL(b);
       img.alt = pages[i].lines.map((l) => l.text).join('\n');
-      urls.push(img.src);
       img.onload = () => { ink.replaceWith(img); ink.width = 0; };
     }, () => {}); // the canvas stays visible
   };
   box.replaceChildren(...pages.map((_, i) => {
+    const key = keys[i], kept = old.get(key);
+    if (kept) {
+      old.delete(key);
+      sheets.of.set(key, kept);
+      kept.dataset.i = String(i);
+      if (!kept.firstChild) { if (i < EAGER_PAGES) fill(kept); else io!.observe(kept); }
+      return kept;
+    }
     const sheet = document.createElement('div');
+    sheets.of.set(sheets.of.has(key) ? `${key}${i}` : key, sheet); // two equal pages
     sheet.className = paper.background === 'transparent' ? 'page-view clear' : 'page-view';
     sheet.dataset.i = String(i);
     sheet.style.aspectRatio = `${paper.pageW} / ${paper.pageH}`;
@@ -377,14 +491,26 @@ function preview() {
     if (i < EAGER_PAGES) fill(sheet); else io!.observe(sheet);
     return sheet;
   }));
-  $('missing').hidden = !missing.size;
-  $('missing').replaceChildren(`${missing.size === 1 ? '1 Zeichen fehlt' : `${missing.size} Zeichen fehlen`} in diesem Text (rot markiert). Tippe eins an und schreib es: `,
-    ...[...missing].map((k) => button(k, () => openLetter(k), 'chip gone')));
+  for (const s of stale) if (!s.isConnected) s.querySelectorAll('img').forEach((img) => URL.revokeObjectURL(img.src));
+  missNow = [...missing];
+  const fold = document.createElement('details'), chips = document.createElement('span');
+  fold.open = !!$('missing').querySelector('details')?.open; // typing on must not fold it
+  chips.append(...missNow.map((k) => button(k, () => writeMissing(k), 'chip gone')));
+  fold.append(Object.assign(document.createElement('summary'), { textContent: `Alle ${missNow.length} zeigen` }), chips);
+  $('missing').hidden = !missNow.length;
+  $('missing').replaceChildren(
+    Object.assign(document.createElement('span'), { textContent: missNow.length === 1 ? `„${missNow[0]}“ hast du noch nicht geschrieben. Im Blatt ist es rot.` : `${missNow.length} Zeichen aus diesem Text hast du noch nicht geschrieben. Im Blatt sind sie rot.` }),
+    button(missNow.length === 1 ? 'Jetzt schreiben' : 'Der Reihe nach schreiben', () => writeMissing(missNow[0])),
+    ...(missNow.length > 1 ? [fold] : []));
+  if (flashDue) { flashDue = false; setTimeout(flash, 200); } // after the page was drawn again
 }
 
+let full = false; // said once
 document.querySelectorAll('#write textarea, #settings input').forEach((el) => el.addEventListener('input', () => {
-  localStorage.setItem('text', $<HTMLTextAreaElement>('text').value);
-  if (el.id === 'text') overrides.clear();
+  const stored = keep('text', $<HTMLTextAreaElement>('text').value);
+  if (!stored && !full) toast('Der Speicher im Browser ist voll. Dein Text bleibt nur da, solange die Seite offen ist.');
+  full = !stored;
+  if (el.id === 'text') { overrides.clear(); blankState(); }
   schedule();
 }));
 $('optimize').addEventListener('change', rebuild); // on release: rebuilding the review grid is not instant
@@ -414,72 +540,143 @@ $('aiPrompt').onclick =() => navigator.clipboard.writeText(AI_PROMPT).then(
 );
 
 // ---------- history: the last texts that were sent somewhere, to send them again ----------
-const HISTORY_MAX = 15;
-const history = (): string[] => { try { return JSON.parse(localStorage.getItem('history') ?? '[]'); } catch { return []; } };
+const history = () => parseSheets(localStorage.getItem('history'));
 function remember() {
-  const t = $<HTMLTextAreaElement>('text').value.trim();
-  if (!t) return;
-  localStorage.setItem('history', JSON.stringify([t, ...history().filter((h) => h !== t)].slice(0, HISTORY_MAX)));
+  keep('history', JSON.stringify(addSheet(history(), $<HTMLTextAreaElement>('text').value, Date.now())));
   renderHistory();
+  pasted = null; pasteNote(); // sent or cleared: the offer to take the paste back is over
 }
+/** The list under the text box: tap a sheet to get it back, the bin removes one, "Alle löschen" the lot. */
 function renderHistory() {
-  const sel = $<HTMLSelectElement>('history'), list = history();
-  sel.hidden = !list.length;
-  sel.replaceChildren(new Option('Verlauf', '', true, true), ...list.map((t, i) => new Option(t.replace(/\s+/g, ' ').slice(0, 60), String(i))));
-  sel.options[0].disabled = true;
+  const box = $('history'), list = history(), now = Date.now();
+  $('historyOpen').hidden = !list.length;
+  if (!list.length) box.hidden = true;
+  $('historyOpen').setAttribute('aria-expanded', String(!box.hidden));
+  if (box.hidden) return box.replaceChildren();
+  const drop = (gone: (t: string) => boolean) => { keep('history', JSON.stringify(history().filter((h) => !gone(h.t)))); renderHistory(); };
+  const ul = document.createElement('ul');
+  ul.append(...list.map((h) => {
+    const li = document.createElement('li'), name = sheetTitle(h.t);
+    const open = button('', () => { box.hidden = true; setText(h.t); }, 'history-item');
+    open.append(Object.assign(document.createElement('b'), { textContent: name }),
+      Object.assign(document.createElement('span'), { textContent: [when(h.at, now), `${h.t.length} Zeichen`].filter(Boolean).join(' · ') }));
+    const del = button('', () => drop((t) => t === h.t), 'tool');
+    del.setAttribute('aria-label', `„${name}“ aus dem Verlauf löschen`);
+    del.append($('clearText').firstElementChild!.cloneNode(true));
+    li.append(open, del);
+    return li;
+  }));
+  const foot = document.createElement('p');
+  foot.className = 'muted small';
+  foot.append('Bleibt nur auf diesem Gerät.', button('Alle löschen', () => { if (confirm('Den ganzen Verlauf auf diesem Gerät löschen?')) drop(() => true); }, 'link danger'));
+  box.replaceChildren(ul, foot);
 }
-$<HTMLSelectElement>('history').onchange = (e) => {
-  const t = history()[Number((e.target as HTMLSelectElement).value)];
-  if (t === undefined) return;
-  const area = $<HTMLTextAreaElement>('text');
-  area.value = t;
-  area.dispatchEvent(new Event('input')); // saves it, clears letter swaps, redraws
-  renderHistory();
-};
+$('historyOpen').onclick = () => { $('history').hidden = !$('history').hidden; renderHistory(); };
 renderHistory();
 
 // ---------- text from outside: copied AI answer, or handed over in the address by a link / iOS shortcut ----------
-/** Replaces the text; the previous one stays under "Verlauf". */
-function setText(t: string) {
-  const area = $<HTMLTextAreaElement>('text');
-  remember();
-  area.value = t.slice(0, TEXT_MAX);
-  area.dispatchEvent(new Event('input')); // saves it, clears letter swaps, redraws
+let pasted: { old: string; neu: string; behind: boolean } | null = null; // the last text that replaced another one
+function pasteNote() {
+  $('pasteNote').hidden = !pasted;
+  if (!pasted) return;
+  $('pasteNoteText').textContent = pasted.behind ? 'Der neue Text steht hinter dem alten.' : 'Der neue Text hat den alten ersetzt.';
+  $('pasteMode').textContent = pasted.behind ? 'Ersetzen' : 'Dahinter';
 }
+const putText = (t: string) => {
+  const area = $<HTMLTextAreaElement>('text');
+  area.value = t;
+  area.dispatchEvent(new Event('input')); // saves it, clears letter swaps, redraws
+};
+$('text').addEventListener('input', (e) => { if (e.isTrusted) { pasted = null; pasteNote(); } }); // typed on: nothing to take back any more
+$('pasteMode').onclick = () => { if (!pasted) return; pasted.behind = !pasted.behind; putText(pasted.behind ? `${pasted.old.trimEnd()}\n\n${pasted.neu}` : pasted.neu); pasteNote(); };
+$('pasteUndo').onclick = () => { if (!pasted) return; const { old } = pasted; remember(); putText(old); }; // remember() drops `pasted`
+/** Replaces the text; the previous one stays under "Verlauf" and one tap brings it back. */
+function setText(t: string) {
+  const area = $<HTMLTextAreaElement>('text'), old = area.value;
+  remember();
+  putText(t);
+  pasted = old.trim() && old.trim() !== t.trim() ? { old, neu: t, behind: false } : null;
+  pasteNote();
+  area.parentElement!.classList.remove('open'); // the box gets compact and the written page comes into view
+  $('preview').parentElement!.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+$('exampleText').onclick = () => setText('Aufgabe 3\n2x + 4 = 10 | -4\n2x = 6 | :2\nx = 3\nProbe: 2 · 3 + 4 = 10');
 $('pasteText').hidden = !navigator.clipboard?.readText;
 // Only on a tap: browsers ask before a page may read the clipboard (iPad shows a small "Einsetzen" bubble).
-$('pasteText').onclick = () => navigator.clipboard.readText().then(
-  (t) => { if (t.trim()) { setText(t); toast('Eingefügt. Der vorige Text steht im Verlauf.'); } else toast('In der Zwischenablage ist kein Text.'); },
+/** The clipboard as Markdown; its HTML may still know the formulas of an answer that was marked by hand in the chat. */
+async function readClipboard() {
+  if (!navigator.clipboard.read) return fromClipboard(await navigator.clipboard.readText());
+  const items = await navigator.clipboard.read();
+  const get = async (type: string) => (await items.find((x) => x.types.includes(type))?.getType(type))?.text() ?? '';
+  return fromClipboard(await get('text/plain'), await get('text/html').catch(() => ''));
+}
+$('text').addEventListener('paste', (e) => {
+  const plain = e.clipboardData?.getData('text/plain') ?? '', t = fromClipboard(plain, e.clipboardData?.getData('text/html'));
+  if (!t || t === plain.replace(/\r\n?/g, '\n')) return; // nothing to repair: the browser pastes as always
+  e.preventDefault();
+  if (document.execCommand('insertText', false, t)) return; // keeps "undo" working
+  const area = $<HTMLTextAreaElement>('text');
+  area.setRangeText(t, area.selectionStart, area.selectionEnd, 'end');
+  area.dispatchEvent(new Event('input'));
+});
+$('pasteText').onclick = () => readClipboard().then(
+  (t) => { if (t.trim()) setText(t.slice(0, TEXT_MAX)); else toast('In der Zwischenablage ist kein Text.'); if (t.length > TEXT_MAX) toast(`Der Text ist sehr lang. Nur die ersten ${TEXT_MAX.toLocaleString('de-DE')} Zeichen sind eingefügt.`); },
   () => toast('Einfügen ging nicht. Tippe ins Textfeld und wähle dort „Einsetzen“.'),
 );
 function handover(starting: boolean) {
   const handed = takeText(location.href);
   if (handed.text !== null) window.history.replaceState(null, '', handed.rest); // a reload must not bring it back
   if (!handed.text?.trim()) return;
+  handed.text = fromClipboard(handed.text);
   if (!starting) return setText(handed.text);
   remember(); // the text from last time stays under "Verlauf"
   // no input event while the page is still starting: the first preview comes with the handwriting
-  localStorage.setItem('text', $<HTMLTextAreaElement>('text').value = handed.text);
+  keep('text', $<HTMLTextAreaElement>('text').value = handed.text);
 }
 handover(true);
 addEventListener('hashchange', () => handover(false)); // page already open: a new #text= does not reload it
 
 let exportPages = 1; // pages of the file being made, for the usage count
+/** Nothing to hand over yet: says what is missing. */
+const nothingYet = () => {
+  const why = !raw.length ? 'Erst eine Handschrift auswählen oder anlegen.' : !exportText().text.trim() ? 'Schreib erst einen Text oder füge einen ein.' : '';
+  if (why) toast(why);
+  return !!why;
+};
+let refused = 0; // share sheets that did not open in a row: the next tap saves the file instead of asking again
+let noShare = false; // this browser refused a finished file right after a tap: it has no share sheet, so files are saved
 async function shareAs(kind: 'pdf' | 'gn', make: () => Promise<File[]>) {
-  if (!raw.length) return toast('Erst eine Handschrift auswählen oder anlegen.');
+  if (making || nothingYet()) return;
   remember();
-  try {
-    if (ready?.kind !== kind) ready = { kind, files: await make() };
-    await shareFiles(ready.files);
-    ready = null;
+  const btn = $(kind === 'gn' ? 'shareGn' : 'share');
+  const done = (files: File[], shared: boolean, before = '') => {
     countExport(kind === 'gn' ? 'goodnotes' : 'pdf', exportPages);
+    const what = files.length === 1 ? `„${files[0].name}“` : `${files.length} Dateien`;
+    if (shared && kind === 'gn' && gnNote) return; // the tip about this file stays readable
+    toast(shared ? 'Übergeben. Das Blatt steht hier im Verlauf, falls du es noch einmal brauchst.'
+      : `${before}${what} gespeichert, zu finden bei deinen Downloads.${kind === 'gn' ? ' GoodNotes öffnet die Datei.' : ''}`);
+  };
+  const fresh = ready?.kind !== kind;
+  try {
+    if (fresh) {
+      making = true;
+      btn.classList.add('busy'); btn.setAttribute('aria-busy', 'true');
+      await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok))); // one frame, so the button shows it before a long text keeps the page busy
+      const at = edits, files = await make().finally(() => { making = false; btn.classList.remove('busy'); btn.removeAttribute('aria-busy'); });
+      if (at !== edits) return toast('Der Text hat sich geändert. Tippe bitte noch einmal auf den Knopf.');
+      ready = { kind, files };
+    }
+    const files = ready!.files, shared = !noShare && await shareFiles(files);
+    if (noShare) files.forEach((f) => download(f, f.name));
+    ready = null; refused = 0;
+    done(files, shared);
   } catch (e) {
-    const err = e as Error;
+    const err = e as Error, soft = !!ready && (err.name === 'NotAllowedError' || err.name === 'AbortError');
     // iPad only opens the share sheet right after a tap; rendering can take longer than that.
-    if (err.name === 'NotAllowedError' && ready && !ready.asked) { ready.asked = true; toast('Die Datei ist fertig. Tippe bitte noch einmal auf den Knopf.'); }
-    // sharing refused again (some desktop browsers never allow it): save the files instead of asking forever
-    else if (err.name === 'NotAllowedError' && ready) { ready.files.forEach((f) => download(f, f.name)); ready = null; countExport(kind === 'gn' ? 'goodnotes' : 'pdf', exportPages); }
-    else if (err.name !== 'AbortError') { ready = null; toast(err.message); }
+    if (soft && !refused++) toast(err.name === 'AbortError' ? 'Nicht geteilt. Die Datei ist noch da: einfach noch einmal tippen.' : 'Die Datei ist fertig. Tippe bitte noch einmal auf den Knopf.');
+    // no share sheet again (some browsers never open one): save the files instead of asking forever, and say so
+    else if (soft) { const files = ready!.files; noShare = !fresh && err.name === 'NotAllowedError'; files.forEach((f) => download(f, f.name)); ready = null; refused = 0; done(files, false, err.name === 'AbortError' ? '' : 'Das Teilen-Menü geht hier nicht. '); }
+    else if (err.name !== 'AbortError') { ready = null; toast(err instanceof DOMException ? 'Das Teilen ging nicht. Schließ das Teilen-Menü und versuch es noch einmal.' : err.message); } // the browser's own messages are English
   }
 }
 /** What the GoodNotes file is laid out with: its own A4 paper; lined and squared: the writing on its lines (so its line spacing and margin, not the settings'). */
@@ -491,11 +688,12 @@ function gnSetup(s: Settings, background: Background) {
 $('share').onclick = () => shareAs('pdf', async () => {
   const { pages, draw } = renderAll(EXPORT_PX_PER_MM, 'page');
   exportPages = pages.length;
-  const pngs = await forEachPage(pages.length, draw, toPng);
   const { w, h } = pageSize();
-  return [new File([await toPdf(pngs, w, h)], 'handschrift.pdf', { type: 'application/pdf' })];
+  return [new File([await toPdf(pages.length, draw, w, h)], `${fileName(exportText().text)}.pdf`, { type: 'application/pdf' })];
 });
-// Real GoodNotes ink: laid out on the template's page size, one file per page.
+// Real GoodNotes ink: laid out on the template's page size, one file per page – or all pages in one file.
+// Off until such a file has opened on the iPad (docs/gn-mehrseitig.md).
+const GN_ONE_FILE: boolean = false;
 let gnNote = ''; // said again on the second tap, when the first one only rendered
 $('shareGn').onclick = () => {
   if (ready?.kind === 'gn' && gnNote) toast(gnNote);
@@ -506,20 +704,20 @@ $('shareGn').onclick = () => {
     const res = layout(clean(text, (ch) => lib.has(ch)), lib, set);
     if (whole) applyOverrides(res.pages);
     exportPages = res.pages.length;
-    gnNote = gnHint(res.missing, $<HTMLInputElement>('page').value);
+    gnNote = gnHint(res.missing, $<HTMLInputElement>('page').value, res.pages.length, whole ? laidOut(s).pages.length : undefined); // a marked part has no preview of its own
     if (gnNote) toast(gnNote);
-    const get = (src: string) => bySrc.get(src)!;
+    const get = (src: string) => bySrc.get(src)!, title = fileName(text);
     const thumbOpts: DrawOpts = { ...o, background: paper, crop: false, pxPerMm: 2, pageW: size.w, pageH: size.h, lineH, margin };
     // one page after the other: thumbnail drawn, encoded, freed before the next page starts
-    return forEachPage(res.pages.length, (i) => drawPage(res.pages[i], thumbOpts, get), async (thumb, i) => {
+    return forEachPage(GN_ONE_FILE ? 1 : res.pages.length, (i) => drawPage(res.pages[i], thumbOpts, get), async (thumb, i) => {
       const jpg = new Uint8Array(await (await new Promise<Blob>((ok) => thumb.toBlob((b) => ok(b!), 'image/jpeg', 0.8))).arrayBuffer());
-      const name = res.pages.length > 1 ? `handschrift-${String(i + 1).padStart(String(res.pages.length).length, '0')}.goodnotes` : 'handschrift.goodnotes';
-      return new File([(await goodnotesFile(res.pages[i], get, o.ink, jpg, o.head ?? o.ink, o.weight, fit.paper, o.mark)) as BlobPart], name, { type: 'application/octet-stream' });
+      const name = res.pages.length > 1 && !GN_ONE_FILE ? `${title}-${String(i + 1).padStart(String(res.pages.length).length, '0')}.goodnotes` : `${title}.goodnotes`;
+      return new File([(await goodnotesFile(GN_ONE_FILE ? res.pages : res.pages[i], get, o.ink, jpg, o.head ?? o.ink, o.weight, fit.paper, o.mark)) as BlobPart], name, { type: 'application/octet-stream' });
     });
   });
 };
 $('copy').onclick = () => {
-  if (!raw.length) return toast('Erst eine Handschrift auswählen oder anlegen.');
+  if (nothingYet()) return;
   remember();
   let more = false;
   // Clipboard call must happen inside the tap; the rendering runs inside the promise it waits for.
@@ -545,7 +743,7 @@ $('fit').onclick = () => {
   // The GoodNotes file has its own page and, on lined or squared paper, the line spacing of that paper: it has to fit there too.
   const both = fitSize(s.xh, (xh) => Math.max(pagesIn(xh, false), pagesIn(xh, true)));
   const xh = both ?? fitSize(s.xh, (v) => pagesIn(v, false));
-  if (xh === null) return toast('Passt auch mit kleinster Schrift nicht auf eine Seite – zu viele Zeilen für dieses Papier.');
+  if (xh === null) return toast('Dafür ist der Text zu lang, es bleiben 2 Seiten.');
   const gnPages = pagesIn(xh, true), gnNote = `in GoodNotes sind es wegen der Papierlinien ${gnPages} Seiten`;
   if (xh === s.xh) return toast(gnPages <= 1 ? 'Passt schon auf eine Seite.' : `Als Bild und PDF passt es schon auf eine Seite, ${gnNote}.`);
   fitted = { from: s.xh, to: xh };
@@ -555,14 +753,23 @@ $('fit').onclick = () => {
 
 // ---------- tabs ----------
 function show(tab: string) {
-  document.querySelectorAll('.tab').forEach((el) => el.classList.toggle('on', el.id === tab));
-  document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  scrollTo(0, 0);
+  const go = () => {
+    document.querySelectorAll('.tab').forEach((el) => el.classList.toggle('on', el.id === tab));
+    document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+    scrollTo(0, 0);
+  };
+  // a short cross-fade where the browser has view transitions; older ones and "less motion" switch at once
+  if (document.startViewTransition && !$(tab).classList.contains('on') && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(go); else go();
   if (tab === 'write') schedule();
-  if (tab === 'glyphs') setTimeout(refreshGrid); // the tab itself shows at once
+  if (tab === 'manage') void fillStrips();
+  if (tab === 'glyphs') setTimeout(refreshGrid, 30); // the tab itself shows at once
 }
-document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.onclick = () => show(b.dataset.tab!));
-$('settingsOpen').onclick = () => { $('settings').hidden = false; };
+document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.onclick = () => { $('toast').classList.remove('show'); show(b.dataset.tab!); });
+$('settingsOpen').onclick = () => {
+  $('settings').hidden = false;
+  // the page is the preview: the sheet leaves it in view (style.css), so bring it up where the text box is above it
+  if ($('write').classList.contains('on') && innerWidth < 1024) document.querySelector('.paper-col')!.scrollIntoView({ block: 'start' });
+};
 $('settingsClose').onclick = () => { $('settings').hidden = true; };
 $('settings').onclick = (e) => { if (e.target === $('settings')) $('settings').hidden = true; };
 document.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b) => b.onclick = () => show(b.dataset.goto!));
@@ -583,12 +790,13 @@ $('templateCursive').onclick = async () => {
   download(new Blob([pdf as BlobPart], { type: 'application/pdf' }), 'handschrift-schreibschrift.pdf');
 };
 
+let moreRun = false; // the fill-in field is open for "Häufige Buchstaben nachschreiben"
 /** Cut out and save every page of the given sources into the set named in the form; false if nothing was found. */
 async function importInto(sources: [label: string, pages: () => AsyncIterable<{ img: ImageData }>][], inApp = false): Promise<boolean> {
   const name = $<HTMLInputElement>('setName').value.trim() || DEFAULT_SET;
   $('log').textContent = '';
   if (isSample(name)) { log(`Bitte einen anderen Namen als „${name}“ wählen – so heißt eine Muster-Handschrift.`); return false; }
-  let total = 0;
+  let total = 0, failed = 0;
   for (const [label, pages] of sources) {
     let n = 0;
     try {
@@ -599,14 +807,15 @@ async function importInto(sources: [label: string, pages: () => AsyncIterable<{ 
           await saveMany(name, vs);
           total += vs.length;
           log(`${label}, Seite ${n}: Vorlagenseite ${page + 1} erkannt, ${vs.length} Zeichen übernommen.`);
-        } catch (e) { log(`${label}, Seite ${n}: ${(e as Error).message}`); }
+        } catch (e) { failed++; log(`${label}, Seite ${n}: ${(e as Error).message}`); }
       }
-    } catch (e) { log(`${label}: konnte nicht gelesen werden (${(e as Error).message})`); }
+    } catch (e) { failed++; log(`${label}: konnte nicht gelesen werden (${(e as Error).message})`); }
   }
   sets = await listSets();
-  if (total) { inApp ? count('vorlage-in-app', 'Vorlage in der App ausgefüllt') : count('vorlage-eingelesen', 'Vorlage eingelesen (Handschrift angelegt/ergänzt)'); await useSet(name); log(`Fertig – „${name}“ ist jetzt aktiv.`); toast(`„${name}“ ist fertig und ausgewählt.`); openSetup(); }
+  if (total) { inApp ? count('vorlage-in-app', 'Vorlage in der App ausgefüllt') : count('vorlage-eingelesen', 'Vorlage eingelesen (Handschrift angelegt/ergänzt)'); await useSet(name); log(`Fertig – „${name}“ ist jetzt aktiv.`); if (moreRun) toast(`${total} neue ${total === 1 ? 'Variante' : 'Varianten'} übernommen.`); else { const open = openBasics(); if (!open) toast(`„${name}“ ist fertig und ausgewählt.`); openSetup(); } } // with gaps the checklist says so itself, a toast would cover its title
   else log('Keine Zeichen gefunden. Hast du mit dunklem Stift in die Kästchen geschrieben? Nimm die Vorlage aus dieser App.');
-  return total > 0;
+  if (inApp && failed) toast('Nicht alles konnte übernommen werden. Was du geschrieben hast, bleibt gespeichert. Versuch es noch einmal.');
+  return total > 0 && !failed; // the pad only forgets what is safely in the handwriting
 }
 
 $<HTMLInputElement>('file').onchange = async (ev) => {
@@ -614,8 +823,41 @@ $<HTMLInputElement>('file').onchange = async (ev) => {
   await importInto([...input.files ?? []].map((f) => [f.name, () => pagesOf(f)]));
   input.value = '';
 };
-setupPencil((pages) => importInto([['In der App ausgefüllt', () => pages]], true),
-  async () => new Set((await loadSet($<HTMLInputElement>('setName').value.trim() || DEFAULT_SET)).map((v) => v.key)), toast);
+const pencil = setupPencil((pages) => importInto([['In der App ausgefüllt', () => pages]], true),
+  async () => new Set((await loadSet($<HTMLInputElement>('setName').value.trim() || DEFAULT_SET)).map((v) => v.key)), toast, () => { moreRun = false; void renderDraft(); });
+/** Letters written in the app but not taken over yet: without this line they looked lost after "Schließen". */
+async function renderDraft() {
+  const { any, done, of } = await pencil.started();
+  $('draft').hidden = !any;
+  $('draftText').textContent = `Angefangen: ${done} von ${of} Zeichen geschrieben`;
+}
+$('draftGo').onclick = () => $('pencilOpen').click();
+void renderDraft();
+
+setupScan({
+  name: () => $<HTMLInputElement>('setName').value.trim() || DEFAULT_SET,
+  load: loadSet,
+  refuse: (name) => (isSample(name) ? `Bitte oben einen anderen Namen als „${name}“ wählen – so heißt eine Muster-Handschrift.` : null),
+  save: async (name, vs) => {
+    await saveMany(name, vs);
+    sets = await listSets();
+    await useSet(name);
+    const left = openBasics();
+    toast(`${vs.length} Proben zu „${name}“ übernommen.${left ? ` Jetzt noch ${left === 1 ? 'das fehlende Zeichen' : `die ${left} fehlenden Zeichen`} schreiben.` : ''}`);
+    if (left) $('pencilOpen').click(); else openSetup(); // the pad asks for the missing ones only
+  },
+  frame: (v) => frame(v),
+  toast,
+});
+
+/** Worksheets: switched off for now (2027-01-01). true brings the button back. */
+const SHEETS: boolean = false;
+// Loaded on the first tap.
+const openSheet = () => import('./sheet/ui').then((m) => m.openSheet({
+  toast, name: () => sampleOf(active)?.label ?? active,
+  pen: () => { if (!raw.length) return null; const { s, o } = settings(); return { lib, get: (src) => bySrc.get(src)!, s, ink: o.ink, weight: o.weight }; },
+}), () => toast('Das ließ sich nicht laden. Schließ die App und öffne sie neu.'));
+if (SHEETS) { $('sheetOpen').hidden = false; $('sheetOpen').onclick = openSheet; }
 
 /** Ruling preset (index into rules()) the learned line spacing matches: within 0.35 mm, the notes were written on it. */
 const ruleOf = (lineH: number) => rules().findIndex((v) => Math.abs(v - lineH) <= 0.35);
@@ -737,12 +979,14 @@ async function restoreFrom(ev: Event) {
   if (!f) return;
   try {
     // a name already in use: ask for another one ("Name (2)" suggested); the same name merges into the existing handwriting
-    const { sets: got, count } = await importBackup(f, (name, existing) => existing.includes(name)
+    const ask = (name: string, existing: string[]) => existing.includes(name)
       ? prompt(`„${name}“ gibt es auf diesem Gerät schon. Unter welchem Namen laden?
-(Derselbe Name ergänzt die vorhandene Handschrift, ihre Proben bleiben unverändert.)`, freeName(name, existing)) : name);
+(Derselbe Name ergänzt die vorhandene Handschrift, ihre Proben bleiben unverändert.)`, freeName(name, existing)) : name;
+    // never under a sample's own name: it would be taken for the sample and made anew
+    const { sets: got, count } = await importBackup(f, (name, existing) => { const to = ask(name, existing)?.trim(); return to && isSample(to) ? freeName(to, existing) : to ?? null; });
     sets = await listSets();
     if (!got.length) return;
-    welcomed(); // a handwriting loaded from the first-start window counts as set up
+    start?.close(); start = null; // a handwriting loaded from the first-start window counts as set up
     await useSet(got[0]);
     toast(got.length === 1 ? `„${got[0]}“ geladen (${count} Zeichen).` : `${got.length} Handschriften geladen.`);
   } catch (e) { toast((e as Error).message); }
@@ -755,6 +999,19 @@ $('welcomeRestore').onchange = restoreFrom;
 const overrides = new Map<number, { key: string; src: string }>();
 let shown: Page[] = [];
 let swapAt: { pi: number; gi: number; n: number; key: string } | null = null;
+let tapAt: { pi: number; x: number; y: number } | null = null, flashDue = false;
+function flash() {
+  const sheet = tapAt && $('preview').children[tapAt.pi];
+  if (!sheet?.firstChild) return; // an empty sheet is still to be drawn, and is told apart by having no child
+  const ring = document.createElement('i');
+  ring.className = 'flash';
+  ring.style.left = `${tapAt!.x * 100}%`; ring.style.top = `${tapAt!.y * 100}%`;
+  sheet.append(ring);
+  setTimeout(() => ring.remove(), 1300);
+}
+let missNow: string[] = []; // signs of the text on show that nobody wrote yet
+let missRun = false; // writing them one after the other
+const writeMissing = (k: string) => { missRun = true; openLetter(k); };
 let pad: number[][] = [];
 
 function applyOverrides(pages: Page[]) {
@@ -772,6 +1029,8 @@ $('preview').addEventListener('click', (e) => {
   const gi = shown[pi] ? glyphAt(shown[pi], ((e.clientX - r.left) / r.width) * w, ((e.clientY - r.top) / r.height) * h) : -1;
   if (gi < 0) return;
   swapAt = { pi, gi, n: shown.slice(0, pi).reduce((s, p) => s + p.glyphs.length, gi), key: shown[pi].glyphs[gi].g.key };
+  tapAt = { pi, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  flash();
   openSwap();
 });
 
@@ -782,11 +1041,12 @@ function openSwap() {
   $('swapTitle').textContent = inText ? `„${key}“ austauschen` : `„${key}“`;
   $('swapHint').textContent = !active ? 'Tippe eine andere Variante an.'
     : inText ? 'Tippe eine andere Variante an – oder schreib den Buchstaben unten neu.'
-    : 'Schreib unten eine neue Variante. Eine vorhandene antippen löscht sie.';
+    : raw.some((v) => v.key === key) ? 'Schreib unten eine neue Variante. Eine vorhandene antippen löscht sie.'
+    : `Schreib das Zeichen unten und tippe auf „Speichern“.${missRun && missNow.length > 1 ? ' Danach kommt das nächste.' : ''}`;
   $('swapVariants').replaceChildren(...(inText ? lib.get(key) ?? [] : raw.filter((v) => v.key === key)).map((v) => {
     const box = frame(raw.find((r) => r.src === v.src) ?? v, bySrc.get(v.src) ?? v);
     box.classList.toggle('on', v.src === cur);
-    box.onclick = inText ? () => { overrides.set(n, { key, src: v.src }); schedule(); closeSwap(); } : async () => {
+    box.onclick = inText ? () => { overrides.set(n, { key, src: v.src }); flashDue = true; schedule(); closeSwap(); } : async () => {
       if (!confirm(`Diese Variante von „${key}“ löschen?`)) return;
       await remove(active, v.src);
       raw = await loadSet(active);
@@ -800,10 +1060,12 @@ function openSwap() {
   $('swap').hidden = false;
 }
 const openLetter = (key: string) => { swapAt = { pi: -1, gi: -1, n: -1, key }; openSwap(); };
-const closeSwap = () => { $('swap').hidden = true; };
+const closeSwap = () => { $('swap').hidden = true; missRun = false; };
 $('swapClose').onclick = closeSwap;
 
 // Write the letter anew in a template box (same guides), cut out like a filled-in template.
+/** Pen of the pad: as thick as the letters already there, or the new one stands out in every word. */
+let padPen = 1;
 const boxFor = (key: string) => TEMPLATE_PAGES.flat().find((b) => b.key === key) ?? { ...TEMPLATE_PAGES[0][0], key, w: CELL.w * Math.min(6, Math.max(1, [...key].length)) };
 function drawPad() {
   const c = $<HTMLCanvasElement>('swapPad'), ctx = c.getContext('2d')!;
@@ -823,27 +1085,32 @@ function padInk() {
 function clearPad() {
   const b = boxFor(swapAt!.key), c = $<HTMLCanvasElement>('swapPad');
   c.width = b.w * MM; c.height = b.h * MM;
+  const ws = raw.filter((v) => v.key.length === 1).slice(0, 40).map((v) => penWidth(v) * (v.scale ?? 1)).filter((w) => w > 0).sort((x, y) => x - y);
+  padPen = ws.length ? Math.min(2.5, Math.max(0.6, ws[ws.length >> 1] / (0.525 * MM))) : 1;
   pad = [];
   drawPad();
 }
 $('swapWrite').onclick = clearPad;
 {
   const c = $<HTMLCanvasElement>('swapPad');
-  const at = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * c.width, ((e.clientY - r.top) / r.height) * c.height, (0.3 + 0.45 * (e.pressure || 0.5)) * MM]; };
+  const at = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * c.width, ((e.clientY - r.top) / r.height) * c.height, (0.3 + 0.45 * (e.pressure || 0.5)) * MM * padPen]; };
   c.onpointerdown = (e) => { try { c.setPointerCapture(e.pointerId); } catch { /* synthetic events */ } pad.push(at(e)); drawPad(); };
   c.onpointermove = (e) => { if (e.buttons && pad.length) { pad.at(-1)!.push(...at(e)); drawPad(); } };
 }
 $('swapSave').onclick = async () => {
   const { n, key } = swapAt!;
   const b = boxFor(key), img = padInk();
+  const was = pad;
+  clearPad(); // a second tap finds an empty pad instead of saving the letter twice
   const v = extractBox(img, [MM, 0, 0, 0, MM, 0], { ...b, x: 0, y: 0 });
   if (!v) return toast('Da ist noch nichts geschrieben.');
   const src = `pen:${key}:${Date.now()}`;
-  try { await saveMany(active, [{ ...v, src }]); } catch (e) { return toast((e as Error).message); }
+  try { await saveMany(active, [{ ...v, src }]); } catch (e) { pad = was; drawPad(); return toast((e as Error).message); }
   raw = await loadSet(active);
-  if (n >= 0) overrides.set(n, { key, src });
+  if (n >= 0) { overrides.set(n, { key, src }); flashDue = true; }
+  const next = missRun && missNow.find((k) => k !== key && !raw.some((v) => v.key === k));
   rebuild();
-  if (n >= 0) closeSwap(); else openSwap(); // in the grid: stay open for the next variant
+  if (n >= 0 || (missRun && !next)) closeSwap(); else if (next) writeMissing(next); else openSwap(); // in the grid: stay open for the next variant
   toast(`Neues „${key}“ gespeichert – es wird ab jetzt auch sonst verwendet.`);
 };
 
@@ -865,15 +1132,9 @@ function frame(v: Variant, t?: Variant) {
   ctx.beginPath(); ctx.moveTo(0, ABOVE); ctx.lineTo(c.width, ABOVE); ctx.stroke();
   ctx.setTransform(k, 0, 0, k, 0, ABOVE - g.baseline * k);
   ctx.drawImage(src, 0, 0);
-  const dot = (a: Variant['entry'], col: string) => {
-    if (!a) return;
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(a.x, a.y, 8 / k, 0, 7); ctx.fill();
-  };
-  dot(v.entry, '#1a1'); dot(v.exit, '#d22');
   c.style.width = `${c.width * 0.45}px`; // one common scale, so a dash stays a short dash
   const box = document.createElement('div');
-  box.className = 'thumb';
+  box.className = isDerived(v) ? 'thumb made' : 'thumb'; // made by the app: says so under the picture
   box.append(c);
   return box;
 }
@@ -968,6 +1229,8 @@ const FREQUENT = [...'enisratdhulgmocbfkwz'];
 const rank = (k: string) => /[→←↑↓⇒⇔↔]/.test(k) ? 0 : /[+=≠≈<>≤≥±×÷]/.test(k) ? 1 : /\p{N}/u.test(k) ? 2 : /[äöüÄÖÜß]/.test(k) ? 3 : /\p{L}/u.test(k) ? 5 : 4;
 // The layout always draws these as pen strokes (renderer/layout ARROWS), a handwritten one is never used: never ask for them.
 const DRAWN = /^[→←⇒⇔↔⇌]$/;
+/** How many of the basic characters are missing: counted the same way everywhere (pad, setup, messages). */
+const openBasics = () => quickBoxes(new Set(raw.map((v) => v.key))).length;
 const missingKeys = () => {
   const have = new Set(raw.map((v) => v.key));
   return [...new Set([...SINGLES, ...SYMBOL_KEYS])].filter((k) => !have.has(k) && !DRAWN.test(k)).sort((a, b) => rank(a) - rank(b));
@@ -996,30 +1259,85 @@ function missingCard() {
   return card;
 }
 
+/** A big row button: picture, name and one line of what it does (the look of the ways on the Handschriften page). */
+function entry(icon: string, title: string, text: string, onclick: () => unknown, cls = '') {
+  const b = button('', onclick, `scan-entry ${cls}`);
+  b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span><b></b><span class="small"></span></span>`;
+  b.querySelector('b')!.textContent = title;
+  b.querySelector('.small')!.textContent = text;
+  return b;
+}
+// e n i s r a t and the digits fill most of a school text: one written sample more of each shows at once
+const OFTEN = [...FREQUENT.slice(0, 7), ...'0123456789'];
+const fewOf = () => OFTEN.filter((k) => raw.filter((v) => v.key === k && !isDerived(v)).length < 3);
+/** "Häufige Buchstaben nachschreiben": the fill-in field asks for those only, each in a box this handwriting has not used. */
+function writeOften() {
+  const name = $<HTMLInputElement>('setName');
+  name.value = active; name.dataset.auto = '1'; // the field takes over into the handwriting named there
+  moreRun = true;
+  void pencil.more(moreBoxes(fewOf(), new Set(raw.map((v) => v.src))));
+}
+/** What the app made up, in the words used everywhere: new characters and further samples of written ones. */
+const madeCount = () => { const l = raw.filter(isDerived), more = l.filter((v) => v.src.startsWith(MORE)).length; const keys = new Set(l.filter((v) => !v.src.startsWith(MORE)).map((v) => v.key)).size; return { all: l.length, text: [keys && `${keys} Zeichen`, more && `${more} weitere ${more === 1 ? 'Variante' : 'Varianten'}`].filter(Boolean).join(' und ') }; };
+
+/** Zeichen, on top: "Aus deiner Schrift erzeugen" (glyphstore/grow makes what the handwriting lacks and further samples) and "Häufige Buchstaben nachschreiben". */
+function growCard() {
+  const card = document.createElement('div'), made = raw.filter(isDerived);
+  card.className = 'card grow-card';
+  const after = async (work: () => Promise<unknown>, done: () => string) => {
+    try { await work(); raw = await loadSet(active); rebuild(); toast(done()); } catch (e) { toast((e as Error).message); }
+  };
+  const make = entry('<path d="M5 19 15.5 8.5M14 7l3 3M18 3v4M16 5h4M7 4v3M5.5 5.5h3M19 14v3M17.5 15.5h3" />', 'Aus deiner Schrift erzeugen',
+    made.length ? `Erzeugt: ${madeCount().text}. Antippen erzeugt sie neu.` : 'Fehlende Zeichen und mehr Varianten, in deiner Strichdicke, Höhe und Neigung.', () => {
+    toast('Wird erzeugt …');
+    // made anew each time: what was written since takes the place of what was made up for it
+    setTimeout(() => after(async () => { const add = grow(raw); await removeMade(active); await saveMany(active, add); }, () => (madeCount().all ? `${madeCount().text} erzeugt.` : 'Hier gibt es nichts zu erzeugen.')), 30);
+  }, made.length ? '' : 'primary');
+  const few = isSample(active) ? [] : fewOf();
+  card.append(make, ...(few.length ? [entry('<path d="M4 20c3-1 5-4 7-7l6-6a2 2 0 0 0-3-3l-6 6c-3 2-6 4-7 7z" /><path d="M14 20h6" />', 'Häufige Buchstaben nachschreiben',
+    `${few.join(' ')} – je einmal mehr, etwa ${Math.ceil(few.length / 9)} ${few.length > 9 ? 'Minuten' : 'Minute'}. Dann wiederholt sich die Schrift weniger.`, writeOften)] : []));
+  if (made.length) {
+    // written next to made, a few of each kind
+    const keys = [...new Set([...made.filter((v) => v.src.startsWith(MORE)).map((v) => v.key).slice(0, 12), ...'äéαβπΣ('])].filter((k) => made.some((v) => v.key === k)).slice(0, 8);
+    const pairs = Object.assign(document.createElement('div'), { className: 'pairs' });
+    pairs.append(...keys.map((k) => { const d = Object.assign(document.createElement('div'), { className: 'variants' }); d.append(...raw.filter((v) => v.key === k).map(thumb)); return d; }));
+    const drop = button('Erzeugte löschen', () => {
+      if (confirm(`${madeCount().text} löschen? Was du selbst geschrieben hast, bleibt.`)) void after(() => removeMade(active), () => 'Erzeugte Zeichen gelöscht.');
+    });
+    const what = Object.assign(document.createElement('details'), { className: 'more' });
+    what.append(Object.assign(document.createElement('summary'), { textContent: 'Was erzeugt wurde' }),
+      Object.assign(document.createElement('p'), { className: 'muted small', textContent: 'Mit gestricheltem Rahmen: von der App erzeugt. Was du selbst schreibst, bleibt unberührt und hat immer Vorrang.' }), pairs, drop);
+    card.append(what);
+  }
+  return card;
+}
+
 function renderGrid() {
   const byKey = new Map<string, Variant[]>();
   for (const v of raw) byKey.set(v.key, [...(byKey.get(v.key) ?? []), v]);
-  const own = [...byKey.keys()].filter((k) => !KNOWN.has(k));
+  const extra = [...byKey.keys()].filter((k) => !KNOWN.has(k)), made = extra.filter((k) => byKey.get(k)!.every(isDerived)), own = extra.filter((k) => !made.includes(k));
   const groups: [string, string[]][] = [
     ...GROUPS,
     ...(cursive() || CURSIVE_KEYS.some((k) => byKey.has(k)) ? [['Schreibschrift', CURSIVE_KEYS] as [string, string[]]] : []),
+    ...(made.length ? [['Erzeugte Zeichen', made] as [string, string[]]] : []),
     ['Eigene Wortteile', own],
   ];
-  const all = groups.flatMap(([, keys]) => keys);
+  const all = groups.flatMap(([title, keys]) => (title === 'Erzeugte Zeichen' ? [] : keys));
   $('glyphsTitle').textContent = active ? `Zeichen von „${active}“` : 'Keine Handschrift ausgewählt';
   const wanted = all.filter((k) => !DRAWN.test(k) && !OPTIONAL.has(k)); // arrows are always drawn; pairs and words are extras
-  $('coverage').textContent = active ? `${wanted.filter((k) => byKey.has(k)).length} von ${wanted.length} vorhanden.` : '';
+  const written = wanted.filter((k) => byKey.get(k)?.some((v) => !isDerived(v))).length, lacking = wanted.filter((k) => !byKey.has(k)).length, madeOnly = wanted.length - written - lacking;
+  $('coverage').textContent = active ? `${written} von ${wanted.length} selbst geschrieben${madeOnly ? `, ${madeOnly} erzeugt` : ''}${lacking ? `, ${lacking} ${lacking === 1 ? 'fehlt' : 'fehlen'}` : ''}.` : '';
   const d = decisions(), toReview = active ? reviewKeys(raw, strong()) : [], open = toReview.filter((k) => !d[k]).length;
-  $('reviewOpen').hidden = !toReview.length;
-  $('reviewOpen').textContent = open ? `Optimierung prüfen (${open} offen)` : 'Optimierung erneut prüfen';
+  $('review-row').hidden = !toReview.length;
+  $('reviewName').textContent = open ? `Verbesserungen prüfen (${open} offen)` : 'Verbesserungen erneut prüfen';
   $('acceptAll').hidden = !open;
 
   const gone = missingCard();
-  const few = FREQUENT.filter((k) => (byKey.get(k)?.length ?? 0) < 3);
-  const need = document.createElement('p');
-  need.className = 'note info need';
-  need.append('Häufige Buchstaben mit wenigen Varianten – antippen und eine dazuschreiben, dann wiederholt sich die Schrift weniger: ',
-    ...few.map((k) => button(k, () => openLetter(k), 'chip')));
+  // Alle / Fehlt / Erzeugt: the grid is hundreds of tiles, the filter leaves the ones to look at (style.css hides the rest)
+  const filter = Object.assign(document.createElement('div'), { className: 'seg grid-filter' });
+  filter.setAttribute('role', 'group'); filter.ariaLabel = 'Zeichen zeigen';
+  const pick = (show: string) => { gridShow = show; $('grid').dataset.show = show; filter.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.show === show)); };
+  filter.append(...[['', 'Alle'], ['missing', 'Fehlt'], ['made', 'Erzeugt']].map(([show, name]) => { const b = button(name, () => pick(show)); b.dataset.show = show; return b; }));
 
   const add = document.createElement('form');
   add.className = 'add-part';
@@ -1032,7 +1350,7 @@ function renderGrid() {
     if (k) openLetter(k);
   };
 
-  $('grid').replaceChildren(...(!active ? [] : [...(gone ? [gone] : []), ...(few.length ? [need] : []), ...groups.flatMap(([title, keys]) => {
+  $('grid').replaceChildren(...(!active ? [] : [growCard(), ...(gone ? [gone] : []), filter, ...groups.map(([title, keys]) => {
     const h = document.createElement('h3');
     h.textContent = title;
     const group = document.createElement('div');
@@ -1040,14 +1358,14 @@ function renderGrid() {
     group.append(...keys.map((key) => {
       const vs = byKey.get(key) ?? [];
       const el = document.createElement('div');
-      el.className = vs.length || DRAWN.test(key) || OPTIONAL.has(key) ? 'glyph' : 'glyph missing';
+      el.className = `glyph${vs.length || DRAWN.test(key) || OPTIONAL.has(key) ? '' : ' missing'}${vs.some(isDerived) ? ' made' : ''}`;
       el.onclick = () => openLetter(key);
       const head = document.createElement('b');
       head.textContent = key;
       const info = document.createElement('small');
       // Word parts are used whether joined or not; mention joins only when there are some (print writers saw "0/3 verbunden" as "not recognised").
       const joined = [...key].length > 1 ? vs.filter((v) => v.connected).length : 0;
-      info.textContent = !vs.length ? (lib.has(key) ? 'gezeichnet' : OPTIONAL.has(key) ? 'leer – geht auch' : 'fehlt') : `${vs.length}×${joined ? ` · ${joined} verbunden` : ''}`;
+      info.textContent = !vs.length ? (lib.has(key) ? 'gezeichnet' : OPTIONAL.has(key) ? 'leer – geht auch' : 'fehlt') : `${vs.length}×${joined ? ` · ${joined} verbunden` : ''}${vs.some(isDerived) ? (vs.every(isDerived) ? ' erzeugt' : ` · ${vs.filter(isDerived).length} erzeugt`) : ''}`;
       head.append(info);
       const row = document.createElement('div');
       row.className = 'variants';
@@ -1055,12 +1373,18 @@ function renderGrid() {
       el.append(head, row);
       return el;
     }));
-    if (title.endsWith('(freiwillig)') && title.startsWith('Paare')) return [h, Object.assign(document.createElement('p'), { className: 'muted small', textContent: 'Paare und Wörter sind nur ein Extra. Leer lassen ist in Ordnung: Dann setzt die App die einzelnen Buchstaben zusammen. Wo es sie gibt, wechselt sie zwischen Paar und Einzelbuchstaben ab.' }), group];
-    if (title !== 'Eigene Wortteile') return [h, group];
+    const part = (...els: HTMLElement[]) => { const s = document.createElement('section'); s.append(...els); return s; };
+    if (title.endsWith('(freiwillig)') && title.startsWith('Paare')) return part(h, Object.assign(document.createElement('p'), { className: 'muted small', textContent: 'Paare und Wörter sind nur ein Extra. Leer lassen ist in Ordnung: Dann setzt die App die einzelnen Buchstaben zusammen. Wo es sie gibt, wechselt sie zwischen Paar und Einzelbuchstaben ab.' }), group);
+    if (title !== 'Eigene Wortteile') return part(h, group);
     const hint = Object.assign(document.createElement('p'), { className: 'muted small', textContent: 'So, wie du sie schreibst. Sie ersetzen im Text die einzelnen Buchstaben (bis 5 Buchstaben, längere nur als ganzes Wort).' });
-    return [h, hint, add, group];
+    return part(h, hint, add, group);
   })]));
+  const has = ['.glyph', '.glyph.missing', '.glyph.made'].map((q) => !!$('grid').querySelector(q));
+  filter.querySelectorAll('button').forEach((b, i) => { b.disabled = !has[i]; });
+  filter.hidden = !has[1] && !has[2];
+  pick(has[['', 'missing', 'made'].indexOf(gridShow)] ? gridShow : '');
 }
+let gridShow = ''; // what the grid shows: '' all | 'missing' | 'made'
 
 // ---------- appearance (the inline script in index.html applies it before first paint) ----------
 const lightQuery = matchMedia('(prefers-color-scheme: light)');
@@ -1068,7 +1392,7 @@ function applyTheme() {
   const t = localStorage.getItem('theme') || 'auto';
   const eff = t === 'auto' ? (lightQuery.matches ? 'light' : 'dark') : t;
   document.documentElement.dataset.theme = eff;
-  document.querySelector('meta[name=theme-color]')!.setAttribute('content', eff === 'light' ? '#f5f4f0' : '#0f1115');
+  document.querySelector('meta[name=theme-color]')!.setAttribute('content', eff === 'light' ? '#eceff4' : '#12151d');
   document.querySelectorAll<HTMLButtonElement>('#theme button').forEach((b) => b.classList.toggle('on', b.dataset.theme === t));
 }
 document.querySelectorAll<HTMLButtonElement>('#theme button').forEach((b) => b.onclick = () => { localStorage.setItem('theme', b.dataset.theme!); applyTheme(); });
@@ -1084,6 +1408,7 @@ if (!standalone && !localStorage.getItem('installHidden')) {
   }
   addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
+    if (localStorage.getItem('installHidden')) return; // the start page has told it meanwhile
     $('installText').textContent = 'Als App installieren – startet schneller und funktioniert offline.';
     $('installBtn').hidden = false;
     $('install').hidden = false;
@@ -1107,33 +1432,54 @@ function backupReminder() {
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js');
 // The PDF parts come after the start, but before anyone needs them: the share sheet only opens right after a tap, and a page
 // left open over an update would no longer find its old files.
-setTimeout(() => { for (const part of [import('pdf-lib'), import('./template/pdf'), loadPdfjs()]) part.catch(() => {}); }, 3000);
-listSets().then((s) => {
+// One after the other: unpacked all at once they would hold up the page.
+setTimeout(async () => { for (const part of [() => import('pdf-lib'), () => import('./template/pdf'), ...(SHEETS ? [() => import('./sheet/ui')] : []), () => import('./scan/run'), () => import('./tour'), loadPdfjs]) await part().catch(() => {}); }, 3000);
+betaGate().then(listSets).then((s) => {
   sets = s;
-  if (!sets.length && !localStorage.getItem('welcomed')) $('intro').hidden = false; // first start: short intro, then the welcome choices
+  if (sets.every(isSample) && !localStorage.getItem('welcomed')) { // the samples are stored too: looking around once must not end the first start
+    start = openStart({ standalone, toast, write: writeDemo, begin: (how, text) => {
+      start = null;
+      if (text) setText(text); // typed on the start page: goes on here
+      if (how === 'sample') return void trySample();
+      show('manage');
+      $(how === 'own' ? 'pencilOpen' : 'scanOpen').click();
+    } });
+    return useSet(SAMPLE_SET).then(() => start?.ready());
+  }
   return useSet(sets.includes(active) ? active : sets[0] ?? '');
-}).then(backupReminder);
-const welcomed = () => { localStorage.setItem('welcomed', '1'); $('welcome').hidden = true; };
-$('welcomeOwn').onclick = () => { welcomed(); show('manage'); $('pencilOpen').click(); };
-$('welcomeSample').onclick = () => { welcomed(); void trySample(); };
-$('welcomeLater').onclick = welcomed;
-$('introGo').onclick = () => { $('intro').hidden = true; $('welcome').classList.add('after-intro'); $('welcome').hidden = false; };
+}).then(backupReminder).then(() => { if (SHEETS && Date.now() - Number(localStorage.getItem('blatt-offen')) < 36e5) void openSheet(); }); // the iPad ended the app while the AI was working on a worksheet
+/** The page beside the start text: lined paper, the sample handwriting, the same layout as everywhere. */
+function writeDemo(c: HTMLCanvasElement, text: string, part: number) {
+  if (!lib.size) return false;
+  const size = { pageW: 130, pageH: 92, lineH: 10, margin: 9 }, cssW = c.parentElement!.clientWidth;
+  const res = layout(clean(text, (ch) => lib.has(ch)), lib, { ...size, xh: 3.3, hasty: 0.3, seed: 1, letterGap: tuned.letterGap, cursive: false });
+  const p = res.pages[0], k = part < 1 ? Math.round(p.glyphs.length * part) : Infinity;
+  // fraction bars and roots come with the character next to them, not all at the end
+  const due = (x: number, y: number) => part >= 1 || p.glyphs.reduce((best, { m }, i) => { const d = Math.hypot(m[4] - x, m[5] - y); return d < best[0] ? [d, i] : best; }, [Infinity, 0])[1] < k;
+  const done = drawPage({ ...p, glyphs: p.glyphs.slice(0, k), connectors: p.connectors.filter((c) => due(...c.p[3])), marks: p.marks.filter((m) => due(m.x1, m.y1)) },
+    { ...size, pxPerMm: (cssW * Math.min(2, devicePixelRatio)) / size.pageW, ink: '#1c2340', weight: 0, background: 'lined', crop: false }, (src) => bySrc.get(src)!);
+  c.width = done.width; c.height = done.height;
+  c.getContext('2d')!.drawImage(done, 0, 0);
+  return true;
+}
 const howto = (on: boolean) => { $('howto').hidden = !on; };
-$('howtoOpen').onclick = $('welcomeHowto').onclick = () => howto(true);
+$('howtoOpen').onclick = () => howto(true);
 $('howtoClose').onclick = () => howto(false);
-$('howtoTour').onclick = $('introTour').onclick = () => { count('kurz-video', 'Kurz-Video geöffnet'); openTour(); };
+$('howtoTour').onclick = $('introTour').onclick = () => { count('kurz-video', 'Kurz-Video geöffnet'); void import('./tour').then((m) => m.openTour(), () => toast('Das Kurz-Video ließ sich nicht laden. Bist du online?')); };
 // Setup checklist: shown after an import (what is missing now?) and any time from the Handschriften tab.
 function openSetup() {
-  const own = sets.some((n) => !isSample(n)), miss = active && !isSample(active) ? missingKeys().length : 0;
-  $('setup1').textContent = own ? 'erledigt' : 'noch offen';
-  $('setup2').textContent = !own ? '' : miss ? `${miss} Zeichen fehlen noch` : 'alles da';
+  const own = sets.some((n) => !isSample(n)), mine = active && !isSample(active), open = mine ? openBasics() : 0, miss = mine ? missingKeys().length : 0;
+  $('setup1').textContent = !own ? 'noch offen' : open ? 'angefangen' : 'erledigt';
+  $('setup2').textContent = !own ? '' : open ? `${open} von ${QUICK_KEYS.length} fehlen noch` : miss ? `Buchstaben und Ziffern sind da, ${miss} Sonderzeichen fehlen` : 'alles da';
+  $('setupPencil').classList.toggle('primary', !own || open > 0); // the next step is the blue one
+  $('setupWrite').classList.toggle('primary', own && !open);
   $('setup').hidden = false;
 }
 const closeSetup = () => { $('setup').hidden = true; };
 $('setupOpen').onclick = openSetup;
 $('setupClose').onclick = closeSetup;
 $('setupPencil').onclick = () => { closeSetup(); show('manage'); $('pencilOpen').click(); };
-$('setupPdf').onclick = () => { closeSetup(); show('manage'); $('template').scrollIntoView({ block: 'center' }); };
+$('setupPdf').onclick = () => { closeSetup(); show('manage'); $<HTMLDetailsElement>('viaPdf').open = true; $('template').scrollIntoView({ block: 'center' }); };
 $('setupMissing').onclick = () => { closeSetup(); show('glyphs'); };
 $('setupWrite').onclick = () => { closeSetup(); show('write'); };
 $('shareApp').onclick = async () => {

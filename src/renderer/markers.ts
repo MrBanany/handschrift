@@ -42,12 +42,21 @@ export const CARD = ['\uF701', '\uF702'] as const;
 export const NOTE = '\uF703';
 /** Cornell notes (cards.ts): ends a cue line / a notes line / a summary line. */
 export const CORNELL = ['\uF704', '\uF705', '\uF706'] as const;
+/** A table row (clean.ts): between its cells / ends the row. */
+export const TABLE = ['\uF707', '\uF708'] as const;
+/**
+ * A formula part with its own way of being written (bar or arrow over letters, limits at ∫ Σ lim, matrices, cases, binom):
+ * FORM[0] kind FORM[1] part FORM[1] part … FORM[2]. latex.ts builds it, layout.ts (layoutForm) draws it, flat() writes it in words. May nest.
+ */
+export const FORM = ['\uF709', '\uF70A', '\uF70B'] as const;
 /** x^{n+1}: while latex() works, the braces of a super/subscript are these, so the fraction/root rules skip them. */
 export const TEX_BRACE = ['\uF710', '\uF711'] as const;
 /** Start and end of an encoded function graph, one token on its own line (plot.ts). */
 export const PLOT = ['\uF730', '\uF731'] as const;
 /** Start and end of an encoded diagram (Ablauf, Kreislauf, Schaubild), one token on its own line (diagram.ts). */
 export const DIAGRAM = ['\uF732', '\uF733'] as const;
+/** Start and end of an encoded probability tree or written calculation, one token on its own line (rechnen.ts). */
+export const RECHNEN = ['\uF734', '\uF735'] as const;
 /** \{1, 2\}: literal braces while latex() works, so the group rules leave them alone; turned back at the end. */
 export const LIT_BRACE = ['\uF712', '\uF713'] as const;
 /** A fenced code block, kept away from the Markdown rules until the end (clean.ts): CODE[0] index CODE[1]. */
@@ -62,7 +71,9 @@ const ALL: Record<string, string> = {
   'MAP_SEP.field': MAP_SEP.field, 'MAP_SEP.branch': MAP_SEP.branch, 'MAP_SEP.item': MAP_SEP.item,
   'CARD[0]': CARD[0], 'CARD[1]': CARD[1], NOTE,
   'CORNELL[0]': CORNELL[0], 'CORNELL[1]': CORNELL[1], 'CORNELL[2]': CORNELL[2],
-  'TEX_BRACE[0]': TEX_BRACE[0], 'TEX_BRACE[1]': TEX_BRACE[1], 'LIT_BRACE[0]': LIT_BRACE[0], 'LIT_BRACE[1]': LIT_BRACE[1], 'PLOT[0]': PLOT[0], 'PLOT[1]': PLOT[1], 'DIAGRAM[0]': DIAGRAM[0], 'DIAGRAM[1]': DIAGRAM[1],
+  'TABLE[0]': TABLE[0], 'TABLE[1]': TABLE[1],
+  'FORM[0]': FORM[0], 'FORM[1]': FORM[1], 'FORM[2]': FORM[2],
+  'TEX_BRACE[0]': TEX_BRACE[0], 'TEX_BRACE[1]': TEX_BRACE[1], 'LIT_BRACE[0]': LIT_BRACE[0], 'LIT_BRACE[1]': LIT_BRACE[1], 'PLOT[0]': PLOT[0], 'PLOT[1]': PLOT[1], 'DIAGRAM[0]': DIAGRAM[0], 'DIAGRAM[1]': DIAGRAM[1], 'RECHNEN[0]': RECHNEN[0], 'RECHNEN[1]': RECHNEN[1],
   'CODE[0]': CODE[0], 'CODE[1]': CODE[1],
 };
 

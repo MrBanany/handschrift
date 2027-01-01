@@ -1,13 +1,20 @@
 import { connectionModel, makeConnector, type Connector, type Library } from '../connectors/connect';
+import { QUOTE } from '../glyphstore/optimize';
 import type { Anchor, GlyphMeta } from '../glyphstore/types';
 import { MM, XH } from '../template/layout';
 import { SUB, SUB_LETTERS, SUP, SUP_LETTERS } from './clean';
 import { withoutWideGaps } from './gaps';
+import { shape } from './formeln';
 import { flat as flatFrac } from './latex';
 import { decodeDiagram, diagramAsLines, planDiagram, type DiagramPlan } from './diagram';
-import { ARROW, BOX, CARD, CIRC, CORNELL, DIAGRAM, EMPH, FRAC, HEAD, INDENT, MAP, MARK, NOTE, ROOT, SP, STRUCT } from './markers';
+import { ARROW, BOX, CARD, CIRC, CORNELL, DIAGRAM, EMPH, FORM, FRAC, HEAD, INDENT, MAP, MARK, NOTE, RECHNEN, ROOT, SP, STRUCT, TABLE } from './markers';
 import { decodeMap, mapAsList, planMindmap, type MapPlan, type MapText } from './mindmap';
-import { decodePlot, parsePlot, planPlot, type PlotPlan } from './plot';
+import { figurSpec, figurText, planFigur } from './figur';
+import { decodePlot, parsePlot, planPlot, RAUM, type PlotPlan } from './plot';
+import { planRaum } from './raum';
+import { glued } from './prosa';
+import { planRechnen, rechnenAsLines, type RechnenPlan } from './rechnen';
+import { breakRank, breakRows, isProgram, isRel, parseStep, type Step } from './steps';
 import { molecule, type Molecule } from './structure';
 
 /** Gap between words (x-heights, ink to ink) when none was learned. */
@@ -68,6 +75,8 @@ export function inkX(g: GlyphMeta, m: Mat): [number, number] {
 
 /** Top and bottom of the actual ink (mm), from the profile bands; the bitmap box otherwise. */
 type Pt = [number, number];
+/** A calculation step as planSteps() places it: at = token number -> its place (mm from base), rows = tokens that begin a new row, hang = where anything else wraps to, end = its right edge. */
+interface StepPlan { tokens: string[]; at: Map<number, number>; rows: Set<number>; hang: number; end: number; base: number; tight?: boolean; need?: number } // tight: written without the empty lines between the steps; need: lines of the whole calculation (on its first step)
 /** How a line pulled straight by hand is off: tilt (degrees, spread), ends that run over or stop short and their sideways move at most (x-heights), bow (share of its length). */
 interface Feel { tilt: number; end: number; maxOff: number; bow: number }
 /** Underlines, frames, boxes, fraction bars, arrow heads: only a hair off. */
@@ -81,7 +90,7 @@ const BOX_DOWN = 1;
 
 export function inkY(g: GlyphMeta, m: Mat): [number, number] {
   const rows = BANDS.map((b, i) => (g.prof?.l[i] != null ? b : null)).filter((b): b is number => b !== null);
-  const [t, u] = rows.length ? [g.baseline + rows[0] - BAND / 2, g.baseline + rows.at(-1)! + BAND / 2] : [0, g.h];
+  const [t, u] = rows.length ? [rows[0] === BANDS[0] ? 0 : g.baseline + rows[0] - BAND / 2, g.baseline + rows.at(-1)! + BAND / 2] : [0, g.h]; // ink in the topmost band may go on above it (a raised digit)
   return [m[3] * t + m[5], m[3] * u + m[5]];
 }
 
@@ -106,21 +115,30 @@ export function segment(word: string, lib: Library, rand?: () => number): string
 }
 
 /** Raised/lowered digits and letters, charges and the prime: small marks next to a letter, see layoutWord. */
+const LOWERED = new Set([...SUB, ...Object.values(SUB_LETTERS)]);
+/** A roman equation number: right behind a "|" it would read "|||". */
+const ROMAN = /^[IVX]+[:.]?$/;
+/** A line of a system of equations: "II: … = …", "… = … | II - I", "I + II". Only there roman numbers get their bars; when in doubt (prose, I as the current) none. */
+const SYSTEM = [/^[^\p{L}\p{N}]*(?=[IVX]*I)[IVX]{1,4}'?[:)].*=/u, /=.*\|\s*(?:\d+\s*·\s*)?(?=[IVX]*I)[IVX]{1,4}(?!\p{L})/u,
+  /(?<!\p{L})(?:(?=[IVX]*I)[IVX]{2,4}\s*[+\-–−]\s*(?:\d\s*·\s*)?(?=[IVX]*I)[IVX]{1,4}|I\s*[+\-–−]\s*(?:\d\s*·\s*)?(?=[IVX]*I)[IVX]{2,4})(?!\p{L})/u];
+const isSystem = (line: string) => SYSTEM.some((r) => r.test(line.replace(/\u0010/g, ' ')));
+/** No word of the language in it: 3(x-2), P(A|B), sin(2x). There brackets and operators get room, in prose they stay as they are. */
+const isMath = (w: string) => !/\p{L}{3}/u.test(w.replace(/sin|cos|tan|log|lim|max|min/g, ' '));
 const SMALL = new Set([...SUP, ...SUB, ...Object.values(SUP_LETTERS), ...Object.values(SUB_LETTERS), '⁺', '⁻', "'", '′']);
 
 interface WordItem { g: GlyphMeta; m: Mat; join: boolean; from?: Anchor; to?: Anchor }
-/** Pen stroke of a formula (fraction bar, root hook and bar) from (x0, y0) to (x1, y1), mm relative to the word's baseline. */
-interface Bar { x0: number; y0: number; x1: number; y1: number }
+/** Pen stroke of a formula (fraction bar, root hook and bar) from (x0, y0) to (x1, y1), mm relative to the word's baseline; c: the two control points of a curved one (a tall bracket). */
+interface Bar { x0: number; y0: number; x1: number; y1: number; c?: [number, number, number, number]; deco?: boolean } // deco: belongs to a letter, makes no formula of the word
 
 /**
- * Splits a formula at the separators that stand outside every fraction and root;
- * without a separator: into plain text and whole fractions / roots (which may hold more inside).
+ * Splits a formula at the separators that stand outside every fraction, root and FORM;
+ * without a separator: into plain text and whole fractions / roots / FORMs (which may hold more inside).
  */
 export function topLevel(t: string, sep?: string): string[] {
   const out = [''];
   let depth = 0;
   for (const c of t) {
-    const open = c === FRAC[0] || c === ROOT[0], close = c === FRAC[2] || c === ROOT[2];
+    const open = c === FRAC[0] || c === ROOT[0] || c === FORM[0], close = c === FRAC[2] || c === ROOT[2] || c === FORM[2];
     if (open && !depth++ && !sep && out.at(-1)) out.push('');
     if (close) depth = Math.max(0, depth - 1);
     if (!depth && c === sep) out.push('');
@@ -148,6 +166,21 @@ function inkAnchor(g: GlyphMeta, side: 'l' | 'r'): Anchor | null {
   return null;
 }
 
+/**
+ * Samples cut out of joined words end where the pen ran on. Of those, take the ones that fit here: the connecting stroke arrives as high as the
+ * last letter left off, and no loose end at the start or end of a word. Other samples (template, app) all fit equally.
+ */
+function fitting(pool: GlyphMeta[], before: GlyphMeta | null, after: boolean, cursive: boolean): GlyphMeta[] {
+  if (pool.length < 2 || !pool.some((v) => v.cut)) return pool;
+  const out = !!before?.cut?.includes('r') && before.exit ? before.exit.y - before.baseline : null, size = XH * MM;
+  const cost = pool.map((v) => {
+    const l = !!v.cut?.includes('l'), r = !!v.cut?.includes('r');
+    const left = out !== null ? (l && v.entry ? Math.min(1, (1.5 * Math.abs(v.entry.y - v.baseline - out)) / size) : 1) : l ? 0.7 : 0;
+    return left + (after ? (cursive && !r ? 0.5 : 0) : r ? 0.7 : 0);
+  }), best = Math.min(...cost);
+  return pool.filter((_, i) => cost[i] <= best + 0.15);
+}
+
 /** Band centres of GlyphMeta.prof, relative to the baseline in glyph px (see segmentation/analyze profiles). */
 export const BAND = (XH * MM) * 0.35;
 export const BANDS = Array.from({ length: 10 }, (_, i) => -2.6 * XH * MM + (i + 0.5) * BAND);
@@ -169,16 +202,45 @@ export function profile(alpha: Uint8Array, w: number, h: number, baseline: numbe
  * Smallest x shift of the next glyph so its ink clears the previous glyph's ink band by band,
  * like real letters fitting together ("T" + "e" tucks under the bar). null when profiles are missing.
  */
-function opticalShift(pg: GlyphMeta, pm: Mat, g: GlyphMeta, m: Mat): number | null {
+function opticalShift(pg: GlyphMeta, pm: Mat, g: GlyphMeta, m: Mat, skipR: number[] = [], skipL: number[] = []): number | null {
   if (!pg.prof || !g.prof) return null;
   let need = -Infinity;
   pg.prof.r.forEach((R, i) => {
-    if (R === null) return;
+    if (R === null || skipR.includes(i)) return;
     const pr = pm[0] * R + pm[2] * (pg.baseline + BANDS[i]) + pm[4];
     for (let j = Math.max(0, i - 1); j <= Math.min(BANDS.length - 1, i + 1); j++) {
       const L = g.prof!.l[j];
-      if (L !== null) need = Math.max(need, pr - (m[0] * L + m[2] * (g.baseline + BANDS[j]) + m[4]));
+      if (L !== null && !skipL.includes(j)) need = Math.max(need, pr - (m[0] * L + m[2] * (g.baseline + BANDS[j]) + m[4]));
     }
+  });
+  return need === -Infinity ? null : need;
+}
+
+/** Bands of the cross stroke of an f or t on one side: where the ink sticks out furthest around the x-height. */
+function barBands(g: GlyphMeta, side: 'l' | 'r'): number[] {
+  let at = -1, far = -Infinity;
+  BANDS.forEach((b, i) => {
+    const x = g.prof?.[side][i];
+    if (x != null && b > -1.7 * XH * MM && b < -0.45 * XH * MM && (side === 'r' ? x : -x) > far) { far = side === 'r' ? x : -x; at = i; }
+  });
+  return at < 0 ? [] : [at - 1, at, at + 1];
+}
+
+/** How far the cross stroke of an f or t sticks out to the right of its stem (x-heights); the stem is read just above and below it. */
+function barReach(g: GlyphMeta): number {
+  const [lo, at, hi] = barBands(g, 'r'), r = g.prof?.r ?? [];
+  const stem = [r[lo - 1], r[hi + 1]].filter((x) => x != null);
+  return stem.length ? Math.max(0, r[at]! - stem.reduce((a, x) => a + x, 0) / stem.length) / (XH * MM) : 0;
+}
+
+/** Smallest x shift that keeps two joined small letters apart above or below the stroke that joins them at height y (glyph px from the baseline). */
+function bodyShift(pg: GlyphMeta, pm: Mat, g: GlyphMeta, m: Mat, y: number): number | null {
+  const size = XH * MM;
+  let need = -Infinity;
+  BANDS.forEach((b, i) => {
+    const R = pg.prof?.r[i], L = g.prof?.l[i];
+    if (R == null || L == null || b < -1.1 * size || b > 0.1 * size || Math.abs(b - y) < 0.3 * size) return;
+    need = Math.max(need, pm[0] * R + pm[2] * (pg.baseline + b) + pm[4] - (m[0] * L + m[2] * (g.baseline + b) + m[4]));
   });
   return need === -Infinity ? null : need;
 }
@@ -207,6 +269,7 @@ export function glyphAt(page: Page, x: number, y: number, reach = 3): number {
 }
 
 export function layout(text: string, library: Library, s: Settings): { pages: Page[]; missing: Set<string> } {
+  text = shape(text); // exponents like x^(n+1) and tall brackets become formula parts of their own
   const lib = withoutWideGaps(library); // pairs written with a hole in them would read as a gap inside the word
   const rand = mulberry32(s.seed);
   const splitRand = mulberry32(s.seed ^ 0x2f6b); // own stream: which word parts get used does not shift every other random choice
@@ -218,22 +281,29 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   const lastUsed = new Map<string, string>();
   const missingSet = new Set<string>();
 
-  const pick = (key: string): GlyphMeta => {
+  const pick = (key: string, before: GlyphMeta | null, after: boolean): GlyphMeta => {
     const all = lib.get(key)!;
     const prev = lastUsed.get(key);
-    const pool = all.length > 1 ? all.filter((v) => v.src !== prev) : all; // never the same sample twice in a row
+    const pool = fitting(all.length > 1 ? all.filter((v) => v.src !== prev) : all, before, after, !!s.cursive); // never the same sample twice in a row
     const g = pool[Math.floor(rand() * pool.length)];
     lastUsed.set(key, g.src);
     return g;
   };
 
+  let romans = false; // the line being written is one of a system of equations
   function layoutWord(word: string, size = 1) {
     const items: WordItem[] = [], missing: Missing[] = [];
     const wordSize = size * lineSize + gauss() * 0.02 * sig, wordSlant = gauss() * 0.02 * sig + 0.06 * h;
     let cursor = 0, walk = gauss() * 0.04 * xh * sig;
     let prev: { g: GlyphMeta; m: Mat; right: number; inkR: number; last: string } | null = null;
 
-    for (const key of segment(word, lib, splitRand)) {
+    const keys = [...segment(word, lib, splitRand)], math = isMath(word), sz = xh * size;
+    /** f'(x), f'': the mark of a derivative, not the apostrophe of "geht's". */
+    const isPrime = (i: number): boolean => /^['′]$/.test(keys[i] ?? '') && !isLetter([...(keys[i + 1] ?? '')][0] ?? '') && (isPrime(i - 1) || (/^\p{L}$/u.test(keys[i - 1] ?? '') && !isLetter([...(keys[i - 2] ?? '')].at(-1) ?? '')));
+    /** An operator between two terms, x-2, and not the sign of a number, (-2). */
+    const isOp = (i: number) => math && /^[-+=·<>]$/.test(keys[i] ?? '') && /[\p{L}\p{N})\]!]$/u.test(keys[i - 1] ?? '') && !!keys[i + 1];
+    let digitTop = 0, idx: { x: number; top: number; n: number } | null = null; // the digit before (for its exponent), the index being written
+    for (const [at, key] of keys.entries()) {
       if (!lib.has(key)) {
         const w = 0.7 * xh;
         missing.push({ ch: key, x: cursor + (prev ? 0.15 * xh : 0), y: -1.1 * xh, w, h: 1.4 * xh });
@@ -242,61 +312,104 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
         prev = null;
         continue;
       }
-      const g = pick(key);
-      const k = s0 * (g.scale ?? 1) * wordSize * (1 + gauss() * 0.025 * sig);
-      const sl = wordSlant + gauss() * 0.02 * sig;
+      const first = [...key][0], next = keys[at + 1] ?? '';
+      const letters = !!prev && isLetter(prev.last) && isLetter(first);
+      const g = pick(key, letters ? prev!.g : null, isLetter([...next][0] ?? '') && lib.has(next));
+      // The only sample of a letter twice in a row (nn, 00): the second is written a bit smaller and narrower or wider, leaning differently.
+      const twin = prev?.g.src === g.src ? (items.length % 2 ? 1 : -1) : 0;
+      const k = s0 * (g.scale ?? 1) * wordSize * (1 + gauss() * 0.025 * sig) * (twin ? 0.95 : 1);
+      const sl = wordSlant + gauss() * 0.02 * sig + 0.035 * twin;
       const rot = gauss() * 0.012 * sig;
       const cs = Math.cos(rot), sn = Math.sin(rot);
       // L = Rotate * Shear * Scale; shear leans the top to the right
-      const kx = k * (1 + gauss() * 0.03 * sig); // a letter is never exactly as wide as last time
-      const a = cs * kx, b = sn * kx, c = (-sl * cs - sn) * k, d = (-sl * sn + cs) * k;
+      const kx = k * (1 + gauss() * 0.03 * sig) * (1 + 0.06 * twin); // a letter is never exactly as wide as last time
+      // an index no taller than a small letter (the comma of x₁,₂ goes with it), a prime tall enough to see, its stroke as thin as before
+      const inIndex = LOWERED.has(prev?.last ?? ''), prime = isPrime(at), low = LOWERED.has(key) || (key === ',' && LOWERED.has(prev?.last ?? '') && LOWERED.has([...next][0] ?? ''));
+      const fx = low ? (key === ',' ? Math.min(0.65, (0.42 * sz) / (k * g.h)) : SUB.includes(key) ? Math.min(1, (0.95 * sz) / (k * g.h)) : 1) : key === '°' ? Math.min(1, (0.65 * sz) / (k * g.h)) : 1, fy = prime ? Math.max(1, Math.min(2.5, (0.75 * sz) / (k * g.h))) : fx;
+      const a = cs * kx * fx, b = sn * kx * fx, c = (-sl * cs - sn - (prime ? 0.3 : 0)) * k * fy, d = (-sl * sn + cs) * k * fy;
       walk = 0.55 * walk + gauss() * 0.03 * xh * sig;
       const base: Mat = [a, b, c, d, -c * g.baseline, -d * g.baseline];
       const xs = [[0, 0], [g.w, 0], [0, g.h], [g.w, g.h]].map(([x, y]) => tf(base, x, y)[0]);
       const left = Math.min(...xs), right = Math.max(...xs);
 
-      const first = [...key][0];
-      const letters = !!prev && isLetter(prev.last) && isLetter(first);
       // Joined-up writing: join where the ink meets the baseline zone; detected stroke ends often sit inside the letter.
-      const exitA = prev && (s.cursive ? inkAnchor(prev.g, 'r') ?? prev.g.exit : prev.g.exit);
-      const entryA = s.cursive ? inkAnchor(g, 'l') ?? g.entry : g.entry;
+      // Letters cut out of joined words (src/scan/) know the exact place: both ends known = the same stroke again, no guessing.
+      const outOf = !!prev?.g.cut?.includes('r'), into = !!g.cut?.includes('l'), exact = outOf && into;
+      const exitA = prev && (s.cursive && !outOf ? inkAnchor(prev.g, 'r') ?? prev.g.exit : prev.g.exit);
+      const entryA = s.cursive && !into ? inkAnchor(g, 'l') ?? g.entry : g.entry;
       // A stroke end found down in a descender (f, g, j) or up at an ascender would give a long slanted bridge, not a join.
       const near = (an: Anchor, gl: GlyphMeta) => an.y - gl.baseline < 0.35 * XH * MM && gl.baseline - an.y < 1.3 * XH * MM;
       const join = !!(letters && exitA && entryA && near(exitA, prev!.g) && near(entryA, g)
-        && (s.cursive || rand() < Math.min(1, pConnect(prev!.last, first) * (1 + 0.25 * h))));
-      let tx: number;
+        && (s.cursive || exact || rand() < Math.min(1, pConnect(prev!.last, first) * (1 + 0.25 * h))));
+      let tx: number, overlap = false;
       if (join) {
         const ex = tf(prev!.m, exitA!.x, exitA!.y);
         const en = tf(base, entryA!.x, entryA!.y);
         // Joined-up letters bring their own lead-in and lead-out strokes: a longer bridge would read as a hyphen.
-        const gap = s.cursive ? 0.03 * xh + 0.15 * Math.abs(en[1] + walk - ex[1])
+        const down = en[1] + walk - ex[1], rise = exact ? -(exitA!.dy + entryA!.dy) / (Math.abs(exitA!.dx + entryA!.dx) || 1) : 0;
+        // The same rising stroke, cut once further down and once further up: lay one over the other (down) or bridge what is missing (up).
+        overlap = exact && down > 0.08 * xh && rise > 0.35;
+        const gap = exact ? (rise > 0.35 ? Math.max(-0.5 * xh, Math.min(0.6 * xh, -down / Math.min(rise, 3))) : 0.02 * xh + 0.45 * Math.abs(down)) : s.cursive ? 0.03 * xh + 0.15 * Math.abs(en[1] + walk - ex[1])
           : Math.max(0.05 * xh, (0.18 - 0.05 * h) * xh * (1 + gauss() * 0.2 * sig)) + 0.25 * Math.abs(en[1] + walk - ex[1]);
         // Overlap limit from the ink, not the bitmap: word parts sit in wide boxes with empty space on the right.
-        tx = Math.max(ex[0] + gap - en[0], prev!.inkR - 0.35 * xh - inkX(g, base)[0]);
+        tx = Math.max(ex[0] + gap - en[0], exact ? -Infinity : prev!.inkR - 0.35 * xh - inkX(g, base)[0]);
         // Joined-up: the letters touch at the join, but a loop must not run over the previous letter's ink.
-        const tuck = s.cursive ? opticalShift(prev!.g, prev!.m, g, base) : null;
-        if (tuck !== null) tx = Math.max(tx, tuck - 0.1 * xh);
+        const tuck = s.cursive || exact ? opticalShift(prev!.g, prev!.m, g, base) : null;
+        if (tuck !== null) tx = Math.max(tx, tuck - (exact ? 0.3 : 0.1) * xh);
+        // One sample was cut right after the letter, the other right before it: then most of the stroke between them is missing and has to be drawn.
+        const body = outOf || into ? bodyShift(prev!.g, prev!.m, g, base, exitA!.y - prev!.g.baseline) : null;
+        if (body !== null && body + 0.2 * xh > tx) { tx = body + 0.2 * xh; if (en[0] + tx > ex[0]) overlap = false; }
       } else {
         // full stops and commas hug the word; a colon keeps a little air (its dots would touch the letter before it)
         const pf = /^[:;]/.test(first) ? 1.5 : /\p{L}|\p{N}/u.test(first) ? 1 : 0.6;
         const gap = prev ? Math.max(0.04 * xh, (0.16 - 0.06 * h) * xh * pf * (1 + gauss() * 0.25 * sig)) : 0;
         const tuck = prev ? opticalShift(prev.g, prev.m, g, base) : null;
-        const own = prev && s.letterGap != null ? Math.max(0.03 * xh, s.letterGap * (1 - 0.3 * h) * xh * pf * (1 + gauss() * 0.2 * sig)) : gap;
-        tx = tuck === null ? cursor + gap - left : Math.max(tuck + own, cursor - left - 0.6 * xh);
+        const room = !math || !prev ? 0 : isOp(at) || isOp(at - 1) ? (key === '·' || prev.last === '·' ? 0.34 : 0.24) * sz : /^[([]$/.test(prev.last) || /^[)\]]$/.test(first) ? 0.28 * sz : /^[([]$/.test(first) ? 0.2 * sz : 0;
+        const own = Math.max(room, prev && s.letterGap != null ? Math.max(0.03 * xh, s.letterGap * (1 - 0.3 * h) * xh * pf * (1 + gauss() * 0.2 * sig)) : gap);
+        tx = tuck === null ? cursor + gap - left : Math.max(tuck + own, cursor - left - (letters && /\p{Lu}/u.test(prev!.last) ? 0.9 : 0.6) * xh); // a small letter slips further under the roof of a T
+        // The long cross stroke of an f or t does not push the next letter away ("Sto f f e"): it may run into it (a letter keeps clear of the stem), and two of them run into one.
+        const barR = letters && /[ft]/.test(prev!.last), barL = letters && /[ft]/.test(first);
+        if (tuck !== null && (barR || barL)) {
+          const stems = opticalShift(prev!.g, prev!.m, g, base, barR ? barBands(prev!.g, 'r') : [], barL ? barBands(g, 'l') : []);
+          tx = Math.min(tx, Math.max((stems ?? -Infinity) + own, tuck + (barR && barL ? -0.9 : barR ? -Math.min(0.3, barReach(prev!.g) / 2) : 0.02) * xh, cursor - left - 1.2 * xh));
+        }
         // Raised and lowered marks (², ₄, ⁺, the prime) and commas keep clear of the ink next to them: an index and an exponent
         // stand side by side (SO₄²⁻), a plus does not sit on the letter, nothing tucks under a comma or a raised mark.
-        const clear = !prev ? 0 : SMALL.has(first) && SMALL.has(prev.last) ? 0.04 : SMALL.has(first) || SMALL.has(prev.last) ? 0.12 : /^[,.;]/.test(first) ? 0.08 : 0;
+        const clear = !prev ? 0 : first === '(' && SMALL.has(prev.last) && !prime ? 0.45 : prime || isPrime(at - 1) ? (!prime ? 0.14 : isPrime(at - 1) ? 0.1 : 0.3) : low && key === ',' ? 0.1 : prev.last === ',' && low ? 0.16 : SMALL.has(first) && SMALL.has(prev.last) ? 0.06 : SMALL.has(first) || SMALL.has(prev.last) ? 0.12 : /\d/.test(first) && /[.,]/.test(prev.last) ? 0.16 : first === '|' || prev.last === '|' ? 0.34 : /^[,.;]/.test(first) ? (/\d/.test(prev.last) ? 0.14 : 0.08) : QUOTE.test(first) || QUOTE.test(prev.last) ? 0.14 : /^[:!?]/.test(first) ? 0.28 : isOp(at) || isOp(at - 1) ? 0.16 : /[ÄÖÜ]/.test(prev.last) ? 0.15 : 0;
         if (clear) tx = Math.max(tx, prev!.inkR + clear * xh - inkX(g, base)[0]);
       }
-      const m: Mat = [a, b, c, d, base[4] + tx, base[5] + walk];
-      items.push({ g, m, join, from: join ? exitA! : undefined, to: join ? entryA! : undefined });
+      // an exponent stands clearly above, an index clearly below the line, however low or high it was written: x² and x₂ looked the same
+      // (the bitmap ends a little below the ink). A minus or a malpunkt stands at half the height of the digits: "3 · 5" read as "3.5".
+      const foot = base[3] * g.h + base[5] + walk, mid = foot - (d * g.h) / 2;
+      // E⁰_Kathode: behind a long index the exponent goes back over its start, not after its end
+      const exp = /^[⁰¹²³⁴-⁹]$/.test(key), over: { x: number; top: number } | null = exp && idx && idx.n > 2 && LOWERED.has(prev!.last) ? idx : null;
+      if (over) tx = over.x - inkX(g, base)[0] + 0.15 * xh;
+      // behind a digit or over an index the exponent stands higher (3² sat halfway down the 3)
+      const level = exp ? Math.min(0, Math.min(-0.6 * sz, over ? over.top - 0.1 * sz : digitTop + 0.72 * sz) - foot) : low ? (key === ',' ? 0.56 * sz - foot : Math.max(0, 0.45 * sz - foot)) : prime ? -1.25 * sz - foot : key === '°' ? Math.min(0, -1.05 * sz - foot) : key === '·' ? -0.72 * sz - mid : key === '-' && math ? Math.max(-0.64 * sz, Math.min(-0.45 * sz, mid)) - mid : 0;
+      const m: Mat = [a, b, c, d, base[4] + tx, base[5] + walk + level];
+      items.push({ g, m, join, from: join && !overlap ? exitA! : undefined, to: join && !overlap ? entryA! : undefined });
+      if (low && key !== ',') idx = idx && inIndex ? { x: idx.x, top: Math.min(idx.top, inkY(g, m)[0]), n: idx.n + 1 } : { x: inkX(g, m)[0], top: inkY(g, m)[0], n: 1 };
+      digitTop = /^\d$/.test(key) ? inkY(g, m)[0] : exp ? digitTop : 0;
+      const before: number = prev?.inkR ?? -Infinity;
       cursor = Math.max(cursor, right + tx); // a letter tucked under the previous one must not shrink the word
-      prev = { g, m, right: cursor, inkR: inkX(g, m)[1], last: [...key].at(-1)! };
+      prev = { g, m, right: cursor, inkR: over ? Math.max(before, inkX(g, m)[1]) : inkX(g, m)[1], last: [...key].at(-1)! };
     }
     let inkL = Infinity, inkR = -Infinity;
     for (const it of items) { const [l, r] = inkX(it.g, it.m); inkL = Math.min(inkL, l); inkR = Math.max(inkR, r); }
     for (const ms of missing) { inkL = Math.min(inkL, ms.x); inkR = Math.max(inkR, ms.x + ms.w); }
-    return { items, missing, inkL: Number.isFinite(inkL) ? inkL : 0, inkR: Number.isFinite(inkR) ? inkR : cursor, bars: [] as Bar[] };
+    // roman numbers as written by hand: one stroke above and one below, a little unsteady
+    const bars: Bar[] = [];
+    if (romans && !missing.length) for (const m of word.matchAll(/(?<!\p{L})(?=[IVX]*I)[IVX]{1,4}(?!\p{L})/gu)) {
+      const own = items.slice(m.index, m.index + m[0].length); // one item per sign here, else none
+      if (own.map((it) => it.g.key).join('') !== m[0]) continue;
+      const x = own.map((it) => inkX(it.g, it.m)), y = own.map((it) => inkY(it.g, it.m)), l = Math.min(...x.map((v) => v[0])) - 0.3 * xh, r = Math.max(...x.map((v) => v[1])) + 0.3 * xh;
+      for (const at of [Math.min(...y.map((v) => v[0])) + 0.02 * xh, Math.max(...y.map((v) => v[1])) - 0.04 * xh]) {
+        const j = () => (rand() - 0.5) * 0.14 * xh, y0 = at + j(), y1 = at + j();
+        bars.push({ x0: l + j(), y0, x1: r + j(), y1, c: [l + (r - l) / 3, y0 + j(), r - (r - l) / 3, y1 + j()], deco: true });
+      }
+      inkL = Math.min(inkL, l); inkR = Math.max(inkR, r);
+    }
+    return { items, missing, inkL: Number.isFinite(inkL) ? inkL : 0, inkR: Number.isFinite(inkR) ? inkR : cursor, bars };
   }
   type Laid = ReturnType<typeof layoutWord>;
 
@@ -304,7 +417,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   const put = (into: Laid, w: Laid, dx: number, dy: number) => {
     for (const it of w.items) { const m: Mat = [...it.m]; m[4] += dx; m[5] += dy; into.items.push({ ...it, m }); }
     for (const ms of w.missing) into.missing.push({ ...ms, x: ms.x + dx, y: ms.y + dy });
-    for (const b of w.bars) into.bars.push({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy });
+    for (const b of w.bars) into.bars.push({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy, c: b.c && [b.c[0] + dx, b.c[1] + dy, b.c[2] + dx, b.c[3] + dy], deco: b.deco });
     into.inkL = Math.min(into.inkL, w.inkL + dx); into.inkR = Math.max(into.inkR, w.inkR + dx);
   };
   const empty = (): Laid => ({ items: [], missing: [], inkL: Infinity, inkR: -Infinity, bars: [] });
@@ -312,15 +425,24 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   /** Several words (separated by \u0010) on one baseline, a bit closer than normal words; fractions and roots inside them are stacked and drawn, in any depth. */
   function layoutRun(text: string, size: number): Laid {
     const out = empty();
-    let x = 0;
-    for (const w of topLevel(text, SP).filter(Boolean)) {
+    let x = 0, prev: Laid | null = null; // the built piece right before: an exponent goes up to its top
+    for (const [n, w] of topLevel(text, SP).filter(Boolean).entries()) {
+      if (ROMAN.test(w) && topLevel(text, SP).filter(Boolean)[n - 1] === '|') x += 1.2 * xh * size;
       for (const p of topLevel(w).filter(Boolean)) {
+        if (/^\uF709su[bp]/.test(p)) {
+          const up = p[3] === 'p', inner = p.slice(5, -1), f = (inner.includes(FRAC[0]) ? 0.72 : up ? 0.64 : /\p{L}/u.test(inner) ? 0.58 : 0.5) * size, l = layoutRun(inner, f), xs = xh * size, [t, b] = extentY(l, f), [T, B] = prev ? extentY(prev, size) : [-xs, 0];
+          put(out, l, (Number.isFinite(out.inkR) ? out.inkR + 0.16 * xs : 0) - l.inkL, up ? Math.min(-0.85 * xs, T + 0.55 * xs, -0.5 * xs - b) : Math.max(0.36 * xs, B - 0.05 * xs, -0.45 * xs - t));
+          x = out.inkR + 0.12 * xs;
+          continue;
+        }
         const part = (sep: string) => { const [a = '', ...b] = topLevel(p.slice(1, p.endsWith(FRAC[2]) || p.endsWith(ROOT[2]) ? -1 : undefined), sep); return [a, b.join('')] as const; };
-        const wd = p[0] === FRAC[0] ? layoutFrac(...part(FRAC[1]), '', size) : p[0] === ROOT[0] ? layoutRoot(...part(ROOT[1]), size) : layoutWord(p, size);
+        const wd = p[0] === FRAC[0] ? layoutFrac(...part(FRAC[1]), '', size) : p[0] === ROOT[0] ? layoutRoot(...part(ROOT[1]), size) : p[0] === FORM[0] ? layoutForm(p, size) : layoutWord(p, size);
         put(out, wd, x - wd.inkL, 0);
+        prev = wd.bars.length ? wd : null;
         x = out.inkR + 0.12 * xh * size;
       }
       x = out.inkR + 0.5 * xh * size;
+      prev = null;
     }
     if (!Number.isFinite(out.inkL)) { out.inkL = 0; out.inkR = 0; }
     return out;
@@ -356,7 +478,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   /** Numerator over denominator, smaller, centred over a pen-stroke fraction bar at mid x-height; `tail` (",") follows. */
   function layoutFrac(num: string, den: string, tail: string, size: number): Laid {
     const f = 0.8 * size, n = layoutRun(num, f), d = layoutRun(den, f);
-    const over = 0.15 * xh, W = Math.max(n.inkR - n.inkL, d.inkR - d.inkL, 0.6 * xh) + 2 * over;
+    const over = (n.bars.length || d.bars.length ? 0.35 : 0.15) * xh, W = Math.max(n.inkR - n.inkL, d.inkR - d.inkL, 0.6 * xh) + 2 * over;
     const bar = -0.45 * xh * size;
     // whatever reaches below the numerator's baseline or above ~1.3 x-heights in the denominator (a root, tall digits, a g)
     // keeps off the bar: no line through the writing
@@ -367,7 +489,117 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     put(out, d, (W - (d.inkR - d.inkL)) / 2 - d.inkL, bar + 0.3 * xh * size + 1.3 * xh * f + dUp); // digits are ~1.3 x-heights tall
     out.bars.push({ x0: 0, y0: bar, x1: W, y1: bar });
     out.inkL = 0; out.inkR = Math.max(out.inkR, W);
-    if (tail) { const t = layoutWord(tail, size); put(out, t, out.inkR + 0.1 * xh - t.inkL, 0); }
+    if (tail) { const t = layoutWord(tail, size); put(out, t, out.inkR + 0.32 * xh - t.inkL, 0); }
+    return out;
+  }
+
+  /** A FORM (latex.ts): what stands over, under or around its parts is written small or drawn as pen strokes, like the fraction bar. */
+  function layoutForm(token: string, size: number): Laid {
+    const [kind, ...parts] = topLevel(token.slice(1, -1), FORM[1]), xs = xh * size, out = empty();
+    if (!parts.length) return layoutRun('', size); // torn apart by something inside it that needs a line of its own (a graph)
+    const line = (x0: number, y0: number, x1: number, y1: number, c?: Bar['c']) => { out.bars.push({ x0, y0, x1, y1, c }); out.inkL = Math.min(out.inkL, x0, x1); out.inkR = Math.max(out.inkR, x0, x1); };
+    /** A bracket from T down to B, its outer side at x; d: 1 = opens, -1 = closes. */
+    const edge = (c: string, x: number, d: 1 | -1, T: number, B: number) => {
+      const H = B - T, bw = Math.min(0.5, 0.25 + 0.03 * (H / xs)) * xs, m = (T + B) / 2;
+      if (c === '(') line(x + d * bw, T, x + d * bw, B, [x - d * 0.35 * bw, T + 0.3 * H, x - d * 0.35 * bw, B - 0.3 * H]);
+      else if (c === '[') { const a = x + d * 0.05 * xs, b = x + d * 0.35 * xs; line(b, T, a, T); line(a, T, a, B); line(a, B, b, B); }
+      else if (c === '{') { const b = x + d * 0.45 * xs; line(b, T, x, m, [x, T, b, m]); line(x, m, b, B, [b, m, x, B]); }
+      else line(x + d * 0.15 * xs, T, x + d * 0.15 * xs, B);
+    };
+    if (kind === 'fence') { // brackets as tall as the fraction or matrix inside, limits behind them
+      const [o, body, c, lo, up] = parts, r = layoutRun(body, size), [t, b] = extentY(r, size), T = Math.min(t - 0.1 * xs, -1.4 * xs), B = Math.max(b + 0.1 * xs, 0.25 * xs), f = 0.6 * size, pad = (o === '|' ? 0.4 : 0.55) * xs;
+      put(out, r, pad - r.inkL, 0);
+      const R = out.inkR + pad;
+      edge(o, 0, 1, T, B);
+      edge({ ')': '(', ']': '[', '}': '{' }[c] ?? c, R, -1, T, B);
+      out.inkL = 0; out.inkR = R;
+      if (up) { const l = layoutRun(up, f); put(out, l, R + 0.15 * xs - l.inkL, T + 0.55 * xs); }
+      if (lo) { const l = layoutRun(lo, f); put(out, l, R + 0.15 * xs - l.inkL, B + 0.1 * xs); }
+      return out;
+    }
+    if (kind === 'mix') { // 1 1/2: the fraction right behind its number
+      for (const p of parts) { const r = layoutRun(p, size); put(out, r, (Number.isFinite(out.inkR) ? out.inkR + 0.2 * xs : 0) - r.inkL, 0); }
+      return out;
+    }
+    if (kind === 'pre') { // mass and atomic number before a symbol, one above the other, their last digits in line
+      const f = 0.52 * size, up = layoutRun(parts[0], f), lo = layoutRun(parts[1], f), R = Math.max(up.inkR - up.inkL, lo.inkR - lo.inkL);
+      put(out, up, R - up.inkR, -0.8 * xs);
+      put(out, lo, R - lo.inkR, 0.45 * xs);
+      out.inkL = 0; out.inkR = R;
+      return out;
+    }
+    if (kind === 'strike' || kind === 'cancel') { // crossed out: a word with a level stroke, a term with a slanted one
+      const r = layoutRun(parts[0], size), [t, b] = extentY(r, size);
+      put(out, r, -r.inkL, 0);
+      const w = out.inkR;
+      if (kind === 'strike') line(-0.15 * xs, /[=-]/.test(parts[0]) ? -0.1 * xs : -0.42 * xs, w + 0.15 * xs, /[=-]/.test(parts[0]) ? -0.9 * xs : -0.5 * xs); // not along the strokes of an =
+      else if (/^[xvyz]$/.test(parts[0])) line(-0.45 * xs, -0.3 * xs, w + 0.45 * xs, -0.75 * xs); // flatter than the letter's own slanted stroke
+      else line(-0.35 * xs, b + 0.1 * xs, w + 0.35 * xs, t - 0.2 * xs);
+      return out;
+    }
+    const grid = /^([a-zA-Z])(\d+)$/.exec(kind);
+    if (grid) {
+      const ops = /[PB]/.test(grid[1]), k = ops ? grid[1].toLowerCase() : grid[1], n = +grid[2], f = (k === 'c' ? 0.95 : 0.82) * size, cells = parts.map((c) => layoutRun(c, f)), W = (l: Laid) => l.inkR - l.inkL;
+      const col = Array.from({ length: n }, (_, j) => Math.max(...cells.filter((_, i) => i % n === j).map(W)));
+      const base: number[] = [];
+      let bot = 0;
+      for (let i = 0; i < cells.length; i += n) { // rows as close as their tallest cell allows (ink heights come in bands, a bit generous)
+        const ext = cells.slice(i, i + n - (ops ? 1 : 0)).map((c) => extentY(c, f));
+        base.push(i ? bot - Math.min(-1.3 * xh * f, ...ext.map((e) => e[0])) + (k === 'c' ? 0.35 : cells.slice(i - n, i + n).some((c) => c.bars.length) || cells.length <= 4 * n ? 0.28 : 0) * xs : 0);
+        bot = base.at(-1)! + Math.max(...ext.map((e) => e[1]));
+      }
+      const top = Math.min(-1.3 * xh * f, ...cells.slice(0, n).map((c) => extentY(c, f)[0])), dy = -0.5 * xs - (top + bot) / 2; // its middle at the height of an equals sign
+      const T = top + dy, B = bot + dy, H = B - T, left = k === 'm' ? 0 : (k === 'c' ? 0.75 : 0.6) * xs;
+      let x = left, edge = 0; // edge: where the bracket closes before a column of row steps (Gauß)
+      col.forEach((w, j) => {
+        if (cells.length > n && parts.every((c, i) => i % n !== j || c === '|')) line(x + w / 2, T + 0.1 * xs, x + w / 2, B - 0.1 * xs); // (A | b): one line through all rows
+        else for (let i = j; i < cells.length; i += n) put(out, cells[i], x + (k === 'c' || (ops && j === n - 1) ? 0 : (w - W(cells[i])) / 2) - cells[i].inkL, base[(i - j) / n] + dy);
+        x += w + (j < n - 1 ? 1.1 * xs : 0);
+        if (ops && j === n - 2) { edge = x - 1.1 * xs + left; x = edge + 1.5 * xs; }
+      });
+      out.inkL = Math.min(out.inkL, 0);
+      const bw = Math.min(0.5, 0.25 + 0.03 * (H / xs)) * xs, R = edge || (k === 'c' ? x : x + left);
+      out.inkR = Math.max(out.inkR, edge ? x : R); // the bulge of a round bracket
+      if (k === 'p' || k === 'n') { line(bw, T, bw, B, [-0.35 * bw, T + 0.3 * H, -0.35 * bw, B - 0.3 * H]); line(R - bw, T, R - bw, B, [R + 0.35 * bw, T + 0.3 * H, R + 0.35 * bw, B - 0.3 * H]); }
+      if (k === 'b') for (const [a, b] of [[0.05 * xs, 0.35 * xs], [R - 0.05 * xs, R - 0.35 * xs]]) { line(b, T, a, T); line(a, T, a, B); line(a, B, b, B); }
+      if (k === 'v' || k === 'V') for (const a of k === 'v' ? [0.15 * xs, R - 0.15 * xs] : [0, 0.25 * xs, R - 0.25 * xs, R]) line(a, T, a, B);
+      if (k === 'c') { const m = (T + B) / 2; line(0.45 * xs, T, 0, m, [0, T, 0.45 * xs, m]); line(0, m, 0.45 * xs, B, [0.45 * xs, m, 0, B]); }
+      return out;
+    }
+    if (kind === 'side') { // limits behind ∫, ] or | (drawn as a tall stroke)
+      const int = parts[0][0] === '∫', sign = layoutRun(parts[0], int ? 1.35 * size : size);
+      if (parts[0]) put(out, sign, -sign.inkL, int ? 0.25 * xs : 0); else line(0, -1.9 * xs, 0, 0.7 * xs);
+      const [t, b] = extentY(out, size), w = out.inkR;
+      const lo = layoutRun(parts[1], 0.6 * size), up = layoutRun(parts[2], 0.6 * size);
+      if (parts[2]) put(out, up, w + 0.12 * xs - up.inkL, t + 0.55 * xs + Math.min(0, -0.1 * xs - extentY(up, 0.6 * size)[1]));
+      if (parts[1]) put(out, lo, (int ? 0.6 * w : w) + 0.15 * xs - lo.inkL, b + 0.1 * xs);
+      return out;
+    }
+    if (kind === 'over' || kind === 'brace') { // small writing under and over a sign (Σ, lim) or a whole part
+      const big = /^[Σ∏∪∩]$/.test(parts[0]), sign = layoutRun(parts[0], big ? 1.3 * size : size);
+      put(out, sign, -sign.inkL, big ? 0.3 * xs : 0);
+      const [t, e] = extentY(out, size), w = out.inkR, mid = w / 2;
+      let b = e;
+      if (kind === 'brace') { b += 0.45 * xs; line(0, b - 0.35 * xs, mid, b, [0, b, mid, b - 0.35 * xs]); line(mid, b, w, b - 0.35 * xs, [mid, b - 0.35 * xs, w, b]); }
+      for (const [i, text] of [[1, parts[1]], [2, parts[2]]] as const) {
+        if (!text) continue;
+        const l = layoutRun(text, 0.6 * size), [lt, lb] = extentY(l, 0.6 * size);
+        put(out, l, mid - (l.inkL + l.inkR) / 2, i === 1 ? b + 0.1 * xs - lt : t - 0.15 * xs - lb);
+      }
+      // oxidation numbers of neighbouring atoms must not run into each other
+      if (/^[+\-±–−]?\s?(?:[IVX]+|\d)$/.test(parts[2] ?? '')) { out.inkL -= 0.2 * xs; out.inkR += 0.2 * xs; }
+      return out;
+    }
+    // bar, vec, hat, tilde, dot, ddot: over all letters of the part
+    const r = layoutRun(parts[0], size);
+    put(out, r, -r.inkL, 0);
+    const w = out.inkR, y = extentY(r, size)[0] - 0.12 * xs, mid = w / 2 + 0.08 * xs; // letters lean right, so what stands on them sits a little to the right
+    const W = kind === 'bar' ? Math.max(w, 0.7 * xs) : kind === 'vec' ? Math.max(w, 1 * xs) : Math.max(0.6 * xs, Math.min(w, 1.6 * xs)), l = mid - W / 2, e = mid + W / 2;
+    if (kind === 'bar') line(l, y, e, y);
+    else if (kind === 'vec') { const v = y - 0.12 * xs; line(l, v, e, v); line(e - 0.3 * xs, v - 0.2 * xs, e, v); line(e - 0.3 * xs, v + 0.2 * xs, e, v); }
+    else if (kind === 'hat') { line(l, y, mid, y - 0.35 * xs); line(mid, y - 0.35 * xs, e, y); }
+    else if (kind === 'tilde') line(l, y, e, y - 0.15 * xs, [l + W / 3, y - 0.5 * xs, e - W / 3, y + 0.35 * xs]);
+    else for (const a of kind === 'ddot' ? [mid - 0.2 * xs, mid + 0.2 * xs] : [mid]) line(a, y - 0.1 * xs, a, y - 0.05 * xs, [a, y - 0.1 * xs, a, y - 0.05 * xs]);
     return out;
   }
 
@@ -375,38 +607,44 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   let page: Page, y = 0, lineX = 0, lineStart = 0, slope = 0, amp = 0, phase = 0, lambda = 1;
   let rec: Line | null = null;
   let lineDown = 0; // extra lines a tall structural formula on this line reaches down into
+  let formDown = false; // it was a FORM: an empty line after it is room enough and counts as one of them
   let from = { g: 0, c: 0, m: 0, k: 0 }; // where this line's ink starts in the page lists
   // How far down the fractions and roots of this line / of the line above reach (page mm): what follows keeps clear of it.
   let deep = -Infinity, prevDeep = -Infinity;
+  let prevUnder = -Infinity; // the underline of the line above: a root's bar or a numerator must not touch it
+  let prevInk = -Infinity; // how far the plain writing above reaches down (or where a frame starts): only a FORM is tall enough to run into it
+  let underY = -Infinity; // this line's lowest underline: a bar over a letter right below would melt into it
   let deepR = -Infinity, prevDeepR = -Infinity; // and how far right they end (page mm)
   // The line above, as it was left (same page, same column): a boxed result can go back up and stand beside it.
   let prevLine: { y: number; endX: number; rightEdge: number; lineDown: number; prevDeep: number; prevDeepR: number } | null = null;
-  const newPage = () => { page = { glyphs: [], connectors: [], missing: [], lines: [], marks: [] }; pages.push(page); y = s.margin + s.lineH; deep = prevDeep = -Infinity; prevLine = null; };
+  const newPage = () => { page = { glyphs: [], connectors: [], missing: [], lines: [], marks: [] }; pages.push(page); y = s.margin + s.lineH; deep = prevDeep = prevInk = prevUnder = underY = -Infinity; prevLine = null; };
   /**
    * Ink that starts `top` mm above this line's baseline (negative) would run into a deep fraction or root above: the line moves
    * down whole lines, so it stays on the ruling. No extra air asked for: the ink heights are measured in bands and come out a bit generous.
    */
-  const clearAbove = (top: number) => {
-    const need = prevDeep - (y + top), dy = Math.ceil(need / s.lineH) * s.lineH;
-    if (need > 0 && y + dy > s.pageH - s.margin && y > s.margin + 1.5 * s.lineH) carryLine(); // pushed below the last line: on to the next page
+  const clearAbove = (top: number, form = false, hit = -Infinity) => {
+    const need = Math.max(prevDeep, prevUnder + (top < -1.6 * xh && !heading ? (underHead ? 0.9 : 0.35) * xh : 0), hit, form ? prevInk : -Infinity, inBlock ? -Infinity : 0.4 * s.margin) - (y + top), dy = Math.ceil(need / s.lineH) * s.lineH; // nor off the top of the paper (a tall matrix)
+    if (need > 0 && !inBlock && y + dy > s.pageH - s.margin && y > s.margin + 1.5 * s.lineH) carryLine(); // pushed below the last line: on to the next page
     else if (need > 0) shiftLine(dy);
   };
-  let heading = false;
+  let heading = false, underHead = false; // underHead: the line above is a heading, a fraction or root keeps well off its underline
   /** Everything written on this line so far gets the heading colour. */
   const accentLine = () => {
     if (!heading) return;
     for (const g of page!.glyphs.slice(from.g)) g.accent = true;
     for (const c of page!.connectors.slice(from.c)) c.accent = true;
   };
-  let marginWalk = 0, rightEdge = s.pageW - s.margin, hang = 0;
-  let colL = s.margin, colR = s.pageW - s.margin, inBlock = false; // the column being written: the page, or one side of a card (placeBlock)
+  let marginWalk = 0, rightEdge = s.pageW - s.margin, hang = 0, hangX: number | null = null;
+  let colL = s.margin, colR = s.pageW - s.margin, inBlock = false, inCell = false, cellSize = 1; // the column being written: the page, one side of a card or a table cell (placeBlock)
   const newLine = (first = false) => {
     closeUnderline(); closeMark(); closeRing();
     if (!first) accentLine();
+    if (rec) prevInk = Math.max(y + 0.4 * xh, underY + 0.25 * xh);
+    prevUnder = underY; underHead = heading; underY = -Infinity;
     rec = null;
     const was = first ? null : { y, endX: lineX, rightEdge, lineDown, prevDeep, prevDeepR };
     if (!first) y += s.lineH * (1 + Math.max(0, lineDown));
-    lineDown = 0; prevDeep = deep; deep = -Infinity; prevDeepR = deepR; deepR = -Infinity;
+    lineDown = 0; formDown = false; prevDeep = deep; deep = -Infinity; prevDeepR = deepR; deepR = -Infinity;
     prevLine = was;
     if (first || (!inBlock && y > s.pageH - s.margin)) newPage();
     from = { g: page!.glyphs.length, c: page!.connectors.length, m: page!.missing.length, k: page!.marks.length };
@@ -415,9 +653,10 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     lineSize = 0.7 * lineSize + 0.3 + gauss() * 0.012 * sig;
     // Nobody starts every line at the same spot: the left edge wanders a little; the right edge ends where the next word no longer fits, sometimes earlier.
     // 0.7 mm was too little to see (a parent noticed every line starting at the same spot): about 1.5 mm, never far left of the margin
-    marginWalk = 0.5 * marginWalk + gauss() * 1.4 * sig;
+    marginWalk = 0.7 * marginWalk + gauss() * 0.9 * sig; // slowly: one line far out between two far in looked like a mistake
     lineStart = lineX = Math.max(colL - 1.2, colL + 1 + marginWalk);
     rightEdge = colR - Math.abs(gauss()) * 2.5 * sig;
+    if (inCell) { lineStart = lineX = colL + rand() * 0.25 * xh; rightEdge = colR; lineSize = Math.min(lineSize, 1) * cellSize; } // no room to wander
     slope = Math.max(-0.003, Math.min(0.003, gauss() * 0.0012 * sig)); // a line may wander, but never visibly lean (0.006 leaned ~1 mm over a line)
     amp = 0.06 * xh * sig * rand();
     phase = rand() * 2 * Math.PI;
@@ -429,7 +668,8 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     for (const c of page!.connectors.slice(from.c)) for (const q of c.p) { q[0] += dx; q[1] += dy; }
     for (const ms of page!.missing.slice(from.m)) { ms.x += dx; ms.y += dy; }
     for (const k of page!.marks.slice(from.k)) { k.x0 += dx; k.x1 += dx; k.y0 += dy; k.y1 += dy; }
-    y += dy; deep += dy;
+    if (ring) { ring.x0 += dx; ring.x1 += dx; ring.top += dy; ring.bot += dy; }
+    y += dy; deep += dy; underY += dy;
   };
   /** The line written so far moves to the top of a new page (keeping its x positions). */
   // shortcut: an underline or marker still open on this line keeps its old start, molecules inside one are rare
@@ -443,43 +683,65 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     const dy = y - y0;
     y = y0; deep = d0; shiftLine(dy);
   };
+  let para: { rows: number; rest: string[] } | null = null; // the ordinary text line being written: its line breaks so far, the words still to come
+  const letterW = (() => { const w = [...'eeeeeennnniiiissrrrraattddhhuullcgmobwfkz'].flatMap((c) => (lib.get(c) ?? []).slice(0, 2).map((g) => { const k = s0 * (g.scale ?? 1), [l, r] = inkX(g, [k, 0, 0, k, 0, 0]); return r - l; })); return w.length ? w.reduce((a, b) => a + b, 0) / w.length + (s.letterGap ?? 0.16) * xh : 0.9 * xh; })();
+  /** About how wide these words come out (mm); costs no random number, so the writing stays as it is. */
+  const roughW = (ws: string[]) => ws.reduce((a, w) => a + [...w.replace(/[\u0001-\u001f]/g, '')].length * letterW + (s.wordGap ?? DEFAULT_WORD_GAP) * xh, 0);
   /** Line break inside a paragraph: list items continue under their text. */
-  const wrap = () => { newLine(); lineX = lineStart + hang * (1 + gauss() * 0.05); };
+  const wrap = () => {
+    // no first line of a paragraph alone at the bottom of a page, no last line alone at the top of the next: one line goes over too
+    if (para && y + s.lineH * (1 + Math.max(0, lineDown)) > s.pageH - s.margin && y > s.margin + 1.5 * s.lineH && (!para.rows || (para.rows > 1 && roughW(para.rest) < 0.95 * (colR - colL)))) carryLine();
+    if (para) para.rows++;
+    newLine(); lineX = hangX === null ? lineStart + hang : hangX + gauss() * 0.12 * xh;
+  };
   const drift = (x: number) => slope * (x - lineStart) + amp * Math.sin((2 * Math.PI * x) / lambda + phase);
 
   // Emphasised words (bold, headings) are underlined: one pen stroke per line, pulled straight, below the letters.
   const ws = [...lib.values()].flat().map((g) => g.strokeW).sort((a, b) => a - b);
   const penW = (ws[ws.length >> 1] ?? 5) * s0;
-  let under: { x0: number; x1: number } | null = null;
+  let twice = false;
+  let closeBelow = false; // a sub-heading or label with its text right below: the underline stays up at the letters
+  let under: { x0: number; x1: number; bot: number } | null = null; // bot: how far fractions in it reach below the line (mm)
   function closeUnderline() {
     if (!under) return;
-    const { x0, x1 } = under;
-    underline(x0, x1, (x) => y + drift(x)); // along the line's own drift, so it stays under the words
+    const { x0, x1, bot } = under, at = underline(x0, x1, (x) => y + drift(x), bot); // along the line's own drift, so it stays under the words
+    if (twice) { const d = at - y + 0.3 * xh; pulled(x0, y + d, x1, y + d, FINE); underY = Math.max(underY, y + d); } // the result: underlined twice
+    if (bot > 0.45 * xh) deep = Math.max(deep, underY); // below a fraction: what follows keeps clear of it
     under = null;
   }
   /**
    * An underline from x0 to x1 below the baseline base(x): just under the letters, or under the deepest descender (g, y, p)
-   * in that stretch. One that would then reach the next line's letters stays up and leaves a gap around each descender:
-   * a line never runs through the writing.
+   * in that stretch. One that would then reach the next line's letters stays up and leaves a gap around a single descender.
+   * Never through a fraction: below its denominator (bot). Returns the height it stands at.
    */
-  function underline(x0: number, x1: number, base: (x: number) => number) {
+  function underline(x0: number, x1: number, base: (x: number) => number, bot = 0): number {
     const desc: [number, number][] = [];
     let low = 0.3 * xh, deep = low; // under the other letters / under the descenders too (room for the line's lean included)
     for (const p of page!.glyphs) {
       const [t, u] = inkY(p.g, p.m), [l, r] = inkX(p.g, p.m), b = base((l + r) / 2);
       if (r < x0 || l > x1 || t > b || u < b - 0.5 * xh) continue; // only letters of this line
       if (u < b + 0.45 * xh) { low = Math.max(low, u - b + 0.25 * xh); continue; }
-      desc.push([l, r]);
+      // in a word written as one piece (ung) only its descender is in the way; letters taken as equally wide
+      const at = [...p.g.key].findIndex((c) => /[gjpqyß]/.test(c)), n = [...p.g.key].length;
+      desc.push(n > 1 && at >= 0 ? [l + ((r - l) * at) / n, l + ((r - l) * (at + 1)) / n] : [l, r]);
       deep = Math.max(deep, u - b + 0.25 * xh);
     }
     deep = Math.max(deep, low);
-    if (deep <= s.lineH - 2.1 * xh) { pulled(x0, base(x0) + deep, x1, base(x1) + deep, FINE); return; }
+    // nobody pulls a long underline dead straight without a ruler: it bows a hair (at most 0.2 x-heights, so it stays clear of the letters)
+    const soft: Feel = { ...FINE, bow: Math.min(0.0025 + 0.004 * h, (0.1 * xh) / (x1 - x0)) };
+    if (bot > 0.45 * xh) { low = deep = Math.max(deep, bot + 0.15 * xh); desc.length = 0; }
+    const at = Math.max(base(x0), base(x1)) + (deep <= s.lineH - (closeBelow ? 2.9 : 2.1) * xh ? deep : low);
+    underY = Math.max(underY, at);
+    if (deep <= s.lineH - (closeBelow ? 2.9 : 2.1) * xh) { pulled(x0, base(x0) + deep, x1, base(x1) + deep, soft); return at; }
+    // one tail: the line stops for it; more of them would chop it into crumbs, so it is pulled through, as with a ruler
+    if (desc.length > 1 && desc.some(([l]) => l < x1 - 2 * xh)) { pulled(x0, base(x0) + low, x1, base(x1) + low, soft); return at; }
     let from = x0;
     for (const [l, r] of desc.sort((a, b) => a[0] - b[0])) {
-      if (l - 0.3 * xh - from > 0.8 * xh) pulled(from, base(from) + low, l - 0.3 * xh, base(l - 0.3 * xh) + low, FINE);
+      if (l - 0.3 * xh - from > 0.8 * xh) pulled(from, base(from) + low, l - 0.3 * xh, base(l - 0.3 * xh) + low, soft);
       from = Math.max(from, r + 0.3 * xh);
     }
-    if (x1 - from > 0.8 * xh) pulled(from, base(from) + low, x1, base(x1) + low, FINE);
+    if (x1 - from > 0.8 * xh) pulled(from, base(from) + low, x1, base(x1) + low, soft);
+    return at;
   }
   // Circled ((text)) or boxed (\boxed{…}) words: drawn by hand around this line's piece of them.
   let ring: { box: boolean; x0: number; x1: number; top: number; bot: number; lead: boolean } | null = null; // lead: it began the line
@@ -494,7 +756,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const o = 0.15 * xh;
       const up = Math.min(-1.75 * xh, inkTop - y - 0.4 * xh), down = Math.max(0.7 * xh, inkBot - y + 0.4 * xh);
       // a tall box must not cut through the line above: move this line down a whole line (like a tall molecule)
-      const drop = () => Math.max(0, Math.ceil((Math.max(y - s.lineH + 0.9 * xh, prevDeep + 0.5 * xh) - y - up) / s.lineH)) * s.lineH; // nor sit on a fraction's denominator there: a frame needs air
+      const drop = () => Math.max(0, Math.ceil((Math.max(Math.min(y - s.lineH, prevInk - 0.4 * xh) + 0.9 * xh, prevDeep + 0.5 * xh) - y - up) / s.lineH)) * s.lineH; // nor sit on a fraction's denominator there: a frame needs air
       // A boxed result under a formula with a deep fraction or root: pupils write it behind the calculation, on the same line.
       // So right after such a line it goes up there whenever it fits beside, instead of standing (or skipping a line) below.
       const left = prevLine ? prevLine.endX + 0.9 * xh : 0;
@@ -570,6 +832,17 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
    * shortcut: the head is two strokes, not the writer's own ">" sample; the label's letters are not joined up.
    */
   const FRACTION = /^\u0011([^\u0012]*)\u0012([^\u0013]*)\u0013([^\u0011]*)$/;
+  const isForm = (w: string) => w.includes(ROOT[0]) || w.includes(FORM[0]);
+  /** A word or formula the way it is written. */
+  const layoutToken = (w: string, size: number): Laid => { const fr = isForm(w) ? null : FRACTION.exec(w); return isForm(w) ? layoutRun(w, size) : fr ? layoutFrac(fr[1], fr[2], fr[3], size) : layoutWord(flatFrac(w), size); };
+  /** The pen strokes of a formula whose left end is at ox, dy below this line. */
+  function drawBars(bars: Bar[], ox: number, dy: number) {
+    for (const b of bars) {
+      const x0 = ox + b.x0, x1 = ox + b.x1, y0 = y + drift(x0) + dy, y1 = y + drift(x1) + dy, j = () => gauss() * 0.02 * xh;
+      if (b.c) page!.connectors.push({ p: [[x0, y0 + b.y0], [ox + b.c[0] + j(), y0 + b.c[1] + j()], [ox + b.c[2] + j(), y1 + b.c[3] + j()], [x1, y1 + b.y1]], w0: penW, w1: penW });
+      else pulled(x0, y0 + b.y0, x1, y1 + b.y1, { ...FINE, tilt: 0.6 + 0.2 * h }); // a short fraction bar is never exactly level
+    }
+  }
   const ARROWS = /^(?:\u001b([^\u001c]*)\u001c)?([\u0001\u001f])?([→←⇒⇔↔⇌])$/;
   function drawArrow(am: RegExpExecArray, size: number) {
     const [, label, len, ch] = am, xs = xh * size;
@@ -595,11 +868,15 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       if (ch !== '←') head(x1, 1, end);
       if (ch !== '→') head(x0, -1);
     }
-    if (lab) for (const it of lab.items) {
-      const m: Mat = [...it.m];
-      m[4] += x0 + (L - (lab.inkR - lab.inkL)) / 2 - lab.inkL;
-      m[5] += y + drift(m[4]) - 0.75 * xs;
-      page!.glyphs.push({ g: it.g, m });
+    if (lab) {
+      const dx = x0 + (L - (lab.inkR - lab.inkL)) / 2 - lab.inkL, up = -0.75 * xs - Math.max(0, lab.bars.length ? extentY(lab, 0.7 * size)[1] : 0);
+      for (const it of lab.items) {
+        const m: Mat = [...it.m];
+        m[4] += dx;
+        m[5] += y + drift(m[4]) + up;
+        page!.glyphs.push({ g: it.g, m });
+      }
+      drawBars(lab.bars, dx, up);
     }
     if (rec) rec.text += ` ${ch}`;
     else page!.lines.push(rec = { text: ch });
@@ -630,9 +907,9 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   function placeMolecule(mol: Molecule, x0: number) {
     const ys = mol.atoms.map((a) => a.y);
     const { minX, B, padL } = molGeom(mol);
-    // ink extent relative to the atom positions: letters reach ~0.8 xh above and ~0.7 xh below their atom
-    const top = Math.min(...mol.atoms.map((a, i) => ys[i] * B - (a.label ? 0.8 * xh : 0)));
-    const bot = Math.max(...mol.atoms.map((a, i) => ys[i] * B + (a.label ? 0.7 * xh : 0)));
+    // ink extent relative to the atom positions: a tall H or a pair's dash reach ~1.35 xh above and below their atom
+    const top = Math.min(...mol.atoms.map((a, i) => ys[i] * B - (a.label ? 1.35 * xh : 0)));
+    const bot = Math.max(...mol.atoms.map((a, i) => ys[i] * B + (a.label ? 1.35 * xh : 0)));
     const lift = () => Math.ceil((y - s.lineH + 0.9 * xh - (y - 0.5 * xh - (bot - top) / 2)) / s.lineH); // lines to move down: clear the previous line's descenders
     // runs past the page bottom: the whole line so far moves on to a new page (unless it already starts one)
     if (y + Math.max(0, lift()) * s.lineH - 0.5 * xh + (bot - top) / 2 > s.pageH - 0.5 * s.margin && y > s.margin + 1.5 * s.lineH) carryLine();
@@ -640,6 +917,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     if (up > 0) shiftLine(up * s.lineH); // shortcut: a molecule taller than a page still runs past the bottom, fine for school sizes
     const oy = y - 0.5 * xh - (top + bot) / 2, ox = x0 + padL - minX * B;
     lineDown = Math.max(lineDown, Math.ceil((oy + bot - (y + s.lineH - 1.6 * xh)) / s.lineH));
+    deep = Math.max(deep, oy + bot); // so a tall piece in the next line (oxidation numbers) keeps off the lowest H
     const P = mol.atoms.map((a) => [ox + a.x * B, oy + a.y * B] as const);
     for (const b of mol.bonds) {
       let [x0, y0] = P[b.a], [x1, y1] = P[b.b];
@@ -677,25 +955,36 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const dx = a.dir === 'right' && a.label.length > a.element.length ? P[i][0] - half - wd.inkL
         : a.dir === 'left' && a.label.length > a.element.length ? P[i][0] + half - wd.inkR
         : P[i][0] - (wd.inkL + wd.inkR) / 2;
-      const dy = P[i][1] + 0.65 * xh; // capitals are about 1.3 x-heights tall: their middle on the atom
+      const [t0, b0] = wd.items.length ? inkY(wd.items[0].g, wd.items[0].m) : [-1.3 * xh, 0], dy = P[i][1] - (t0 + b0) / 2; // the letter's own middle on the atom, so no bond runs into a tall H
       for (const it of wd.items) { const m: Mat = [...it.m]; m[4] += dx; m[5] += dy; page!.glyphs.push({ g: it.g, m }); }
       for (const ms of wd.missing) page!.missing.push({ ...ms, x: ms.x + dx, y: ms.y + dy });
       // free electron pairs: a short dash just outside the letter, across the direction it points to
       for (const t of a.lone ?? []) {
-        const c = Math.cos(t), sn = Math.sin(t), r = xh / Math.hypot(c / 0.75, sn / 1.15), l = 0.32 * xh;
-        const mx = P[i][0] + c * r, my = P[i][1] - 0.1 * xh + sn * r;
+        const c = Math.cos(t), sn = Math.sin(t), r = 1 / Math.hypot(c / Math.max(0.75 * xh, a.label === a.element ? (wd.inkR - wd.inkL) / 2 + 0.3 * xh : 0), sn / Math.max(1.15 * xh, (b0 - t0) / 2 + 0.25 * xh)), l = 0.32 * xh;
+        const mx = P[i][0] + c * r, my = P[i][1] + sn * r;
         stroke(mx - sn * l, my + c * l, mx + sn * l, my - c * l);
       }
     });
   }
 
   /** A word wider than a whole line (a long compound, a link) is broken with a hyphen, like by hand. */
-  const maxW = () => 0.85 * (colR - colL); // room to spare: the real pass picks other variants and joins than the measuring one
+  let inset = 0; // a list item's text starts further in and wraps to there: that much less room (mm)
+  const maxW = () => (inCell ? 1 : 0.85) * (colR - colL - inset); // room to spare: the real pass picks other variants and joins than the measuring one
   const strip = (x: string) => x.replace(/[\u0001-\u0006\u0014-\u0018\u001b\u001c\u001f]/g, '');
-  const width = (x: string) => { const d = layoutWord(strip(x)); return d.inkR - d.inkL; };
+  const width = (x: string) => { const d = layoutWord(strip(x), heading ? 1.3 : 1); return d.inkR - d.inkL; };
+  /** So few letters that they fit on the line, however wide they are: no need to measure. */
+  const few = (tok: string) => strip(tok).length < (colR - colL - inset) / (1.5 * xh * (heading ? 1.3 : 1));
+  const MOST = 400; // letters that could ever stand on one line: a pasted key of 20 000 letters would otherwise be measured whole, again and again
   const fit = (tok: string): string[] => {
-    if (tok.startsWith(STRUCT[0]) || tok.includes('\u001c') || tok.includes('\u0011') || tok.includes(ROOT[0]) || strip(tok).length < 20 * (colR - colL) / (s.pageW - 2 * s.margin) || width(tok) <= maxW()) return [tok];
-    let lo = 1, hi = tok.length - 1;
+    if (tok.startsWith(STRUCT[0]) && tok.endsWith(STRUCT[1]) && !molecule(tok.slice(1, -1).replaceAll(SP, ' '))) return tok.slice(1, -1).split(SP).filter(Boolean).flatMap(fit); // unknown name or broken SMILES: just written
+    if (tok.includes('\u001c')) return few(tok) ? [tok] : tok.replace(/\u001b([^\u001c]*)\u001c/g, '($1) ').replace(/\u001c/g, ' ').replaceAll(SP, ' ').split(' ').filter(Boolean).flatMap(fit); // a label longer than the line stands before its arrow (half a mark left over, from an arrow inside the label, would come back here forever)
+    if (tok.includes(FORM[0]) || ((tok.includes('\u0011') || tok.includes(ROOT[0])) && !inCell && !few(tok))) { // wider than the line or taller than half a page: written in words, so nothing runs off the paper
+      if (few(tok) && strip(tok).length < 20 * (colR - colL) / (s.pageW - 2 * s.margin)) return [tok];
+      const d = layoutToken(strip(tok), heading ? 1.3 : 1), [t, b] = extentY(d, 1);
+      return d.inkR - d.inkL <= maxW() && b - t < 0.5 * s.pageH ? [tok] : flatFrac(tok).replaceAll(SP, ' ').replace(/[\u0007\u0011-\u0013\u001d\u001e\uF709-\uF70B]/g, ' ').split(' ').filter(Boolean).flatMap(fit); // (pieces of a torn formula would come back here forever)
+    }
+    if (tok.length < 2 || (tok.startsWith(STRUCT[0]) && tok.endsWith(STRUCT[1])) || tok.includes('\u0011') || tok.includes(ROOT[0]) || (few(tok) && strip(tok).length < 20 * (colR - colL) / (s.pageW - 2 * s.margin)) || (tok.length <= MOST && width(tok) <= maxW())) return [tok];
+    let lo = 1, hi = Math.min(tok.length, MOST) - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (width(tok.slice(0, mid) + '-') <= maxW()) lo = mid; else hi = mid - 1; }
     return [tok.slice(0, lo) + '-', ...fit(tok.slice(lo))];
   };
@@ -720,12 +1009,23 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     if (!diaPlans.has(token)) { const d = decodeDiagram(token); diaPlans.set(token, d && planDiagram(d, planOpts())); }
     return diaPlans.get(token)!;
   };
+  /** Top and bottom of this hand's digits, from the baseline (mm): some write them nearly twice as tall as an x. */
+  const digitBox = (): [number, number] => {
+    const its = layoutWord('0123456789').items, mean = (f: (it: WordItem) => number) => its.reduce((a, it) => a + f(it), 0) / its.length;
+    return its.length ? [mean((it) => it.m[5]), mean((it) => it.m[3] * it.g.h + it.m[5])] : [-1.3 * xh, 0];
+  };
+  const sumPlans = new Map<string, RechnenPlan | null>();
+  const sumPlan = (token: string): RechnenPlan | null => {
+    if (!sumPlans.has(token)) sumPlans.set(token, planRechnen(token, { ...planOpts(), measure: (t, size) => Math.max(...[0, 1, 2].map(() => { const d = layoutRun(t, size); return 1.04 * (d.inkR - d.inkL); })) /* the widest of three tries: other letters get picked when it is written */, digit: digitBox(), stacked: extentY(layoutRun(`${FRAC[0]}3${FRAC[1]}4${FRAC[2]}`, 1), 1) }));
+    return sumPlans.get(token)!;
+  };
   /** Lines of the text, a mind map or diagram that does not fit on a page as an indented list (a line of arrows) instead. */
   const expandMaps = (src: string) => src.split('\n').flatMap((line) => {
     if (line.startsWith(DIAGRAM[0])) {
       const d = decodeDiagram(line);
       return d && !diaPlan(line) ? diagramAsLines(d, HEAD, EMPH, INDENT) : d ? [line] : [];
     }
+    if (line.startsWith(RECHNEN[0])) return sumPlan(line) ? [line] : rechnenAsLines(line);
     if (!line.startsWith(MAP[0])) return [line];
     const t = decodeMap(line);
     return t && !mapPlan(line) ? mapAsList(t, HEAD, EMPH, INDENT) : t ? [line] : [];
@@ -801,26 +1101,36 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   // Function graph (plot.ts plans it, this draws it): axes, ticks and curves as pen strokes, numbers in the writer's own digits.
   function placePlot(p: PlotPlan) {
     const top = () => y - s.lineH + 0.6 * xh; // just below the previous line's descenders
-    if (top() + p.height > s.pageH - s.margin && y > s.margin + 1.5 * s.lineH) { lineDown = 0; y = s.pageH; newLine(); }
-    const X = s.margin + Math.max(0, (s.pageW - 2 * s.margin - p.width) / 2), Y = top();
+    const cell = s.lineH / 2, onGrid = (v: number, phase: number, f: (n: number) => number) => f((v - phase) / cell - 1e-6) * cell + phase - v;
+    if (top() + p.height + cell > s.pageH - s.margin && y > s.margin + 1.5 * s.lineH) { lineDown = 0; y = s.pageH; newLine(); }
+    // the axes lie on lines of squared paper (boxes of half a line, as draw.ts rules them): shifted by less than a box
+    let X = s.margin + Math.max(0, (s.pageW - 2 * s.margin - p.width) / 2), Y = top();
+    if (p.origin) X += onGrid(X + p.origin[0], s.margin, Math.round), Y += onGrid(Y + p.origin[1], s.margin, Math.ceil);
     for (const [a, b] of p.axes) {
-      const e = pulled(X + a[0], Y + a[1], X + b[0], Y + b[1], LINE);
+      const e = pulled(X + a[0], Y + a[1], X + b[0], Y + b[1], p.edges ? FINE : LINE);
       barbs(e.x, e.y, e.ux, e.uy);
     }
-    for (const [a, b] of p.ticks) pulled(X + a[0], Y + a[1], X + b[0], Y + b[1], FINE);
+    for (const [a, b] of [...(p.edges ?? []), ...p.ticks]) pulled(X + a[0], Y + a[1], X + b[0], Y + b[1], FINE);
+    for (const [a, b] of p.lines ?? []) pulled(X + a[0], Y + a[1], X + b[0], Y + b[1], LINE);
     for (const c of p.curves) {
       // a hand does not follow the curve exactly: the pen wanders a little around it
       let wob = 0;
-      const q = c.map(([px, py], i): [number, number] => { wob = 0.7 * wob + gauss() * 0.035 * xh; return [X + px, Y + py + (i && i < c.length - 1 ? wob : 0)]; });
+      const q = c.map(([px, py], i): [number, number] => { wob = 0.7 * wob + gauss() * 0.012 * xh; return [X + px, Y + py + (i && i < c.length - 1 ? wob : 0)]; });
       // shortcut: one pen stroke per piece between two points (the GoodNotes eraser takes the curve piece by piece); merge them into one InkStroke if that bothers
       for (let i = 0; i + 1 < q.length; i++) {
         const p0 = q[Math.max(0, i - 1)], p1 = q[i], p2 = q[i + 1], p3 = q[Math.min(q.length - 1, i + 2)];
         page!.connectors.push({ p: [p1, [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6], [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6], p2], w0: penW, w1: penW });
       }
     }
+    for (const r of p.rings ?? []) for (const k of r.full ? [1, 0.66, 0.33] : [1]) { // a full one is filled by going round again, smaller
+      const R = p.ringR! * k, q = [0, 1, 2, 3, 4].map((i): [number, number] => { const t = -1.9 - (i * Math.PI) / 2, g = R * (1 + (i % 4) * 0.03); return [X + r.x + g * Math.cos(t), Y + r.y + g * Math.sin(t)]; });
+      for (let i = 0; i < 4; i++) { const t = -1.9 - (i * Math.PI) / 2, u = t - Math.PI / 2, h = 0.55 * R; page!.connectors.push({ p: [q[i], [q[i][0] + h * Math.sin(t), q[i][1] - h * Math.cos(t)], [q[i + 1][0] - h * Math.sin(u), q[i + 1][1] + h * Math.cos(u)], q[i + 1]], w0: penW, w1: penW }); }
+    }
+    let end = 0;
     for (const l of p.labels) {
-      const wd = layoutWord(l.text, l.size);
-      const dx = X + l.x - (l.align === 'left' ? wd.inkL : l.align === 'right' ? wd.inkR : (wd.inkL + wd.inkR) / 2), dy = Y + l.y;
+      const wd = layoutWord(l.text.replace(/(?<=\p{L})_?(\d)(?!\d)/gu, (m, d: string) => (lib.has(SUB[+d]) ? SUB[+d] : m)), l.size); // N_1, P1: an index
+      const dx = l.after !== undefined ? end + l.after - wd.inkL : X + l.x - (l.align === 'left' ? wd.inkL : l.align === 'right' ? wd.inkR : (wd.inkL + wd.inkR) / 2), dy = Y + l.y;
+      end = dx + wd.inkR;
       for (const it of wd.items) { const m: Mat = [...it.m]; m[4] += dx; m[5] += dy; page!.glyphs.push({ g: it.g, m }); }
       for (const ms of wd.missing) page!.missing.push({ ...ms, x: ms.x + dx, y: ms.y + dy });
     }
@@ -828,24 +1138,72 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     lineDown = Math.max(lineDown, p.rows - 1); // the next line starts below the graph
   }
 
+  /** Probability tree or calculation on paper (rechnen.ts plans it): digits on the squares, fractions in the branches, lines as pen strokes. */
+  function placeRechnen(p: RechnenPlan) {
+    roomFor(p.rows);
+    clearAbove(-1.9 * xh); // below a deep fraction in the line above
+    const X = s.margin, Y = y;
+    for (const [x0, y0, x1, y1] of p.strokes) pulled(X + x0, Y + y0, X + x1, Y + y1, FINE);
+    for (const c of p.curves ?? []) {
+      const [a, b, d, e] = c.p.map(([px, py]): Pt => [X + px, Y + py]), ux = e[0] - d[0], uy = e[1] - d[1], len = Math.hypot(ux, uy) || 1;
+      page!.connectors.push({ p: [a, b, d, e], w0: penW, w1: penW });
+      if (c.head) barbs(e[0], e[1], ux / len, uy / len);
+    }
+    for (const l of p.labels) {
+      const wd = layoutRun(l.text, l.size), dx = X + l.x - (l.align === 'left' ? wd.inkL : l.align === 'right' ? wd.inkR : (wd.inkL + wd.inkR) / 2), dy = Y + l.y;
+      for (const b of wd.bars) pulled(dx + b.x0, dy + b.y0, dx + b.x1, dy + b.y1, FINE);
+      let prevM: Mat | null = null;
+      for (const it of wd.items) {
+        const m: Mat = [...it.m];
+        m[4] += dx; m[5] += dy;
+        if (it.join && prevM && it.from && it.to && s.bridges !== false) page!.connectors.push(makeConnector(tf(prevM, it.from.x, it.from.y), dir(prevM, it.from), tf(m, it.to.x, it.to.y), dir(m, it.to), it.from.w * scaleOf(prevM), it.to.w * scaleOf(m), xh));
+        page!.glyphs.push({ g: it.g, m });
+        prevM = m;
+      }
+      for (const ms of wd.missing) page!.missing.push({ ...ms, x: ms.x + dx, y: ms.y + dy });
+    }
+    page!.lines.push({ text: p.text });
+    lineDown = Math.max(lineDown, p.rows);
+  }
+
+  /** before: lines still to be written above the graph. It is drawn a bit smaller when that saves a new page. */
+  const plotPlan = (spec: string, before = 0) => {
+    const fig = figurSpec(spec), ps = fig === null ? parsePlot(spec) : null, left = Math.floor((s.pageH - s.margin - y) / s.lineH) - before;
+    const o = { width: s.pageW - 2 * s.margin, xh, lineH: s.lineH, maxRows: left * s.lineH >= 65 ? left : Math.floor((s.pageH - 2 * s.margin) / s.lineH) - 2 };
+    if (spec.startsWith(RAUM)) return planRaum(spec, { ...o, measure, maxRows: left >= 13 ? left : 14 }); // squeezed into the rest of a page nobody could read it
+    return fig !== null ? planFigur(fig, { ...o, measure }) : ps && planPlot(ps, { ...o, measure });
+  };
   /** Writes one line of the text from lineX on (newLine() has put the pen there). */
-  const writeLine = (line: string) => {
+  const writeLine = (line: string, plan?: StepPlan) => {
+    romans = isSystem(line);
+    heading = line.startsWith(HEAD); // first of all: a drawing right below a heading is not part of it (it came out in the heading's colour)
     if (line.startsWith(MAP[0])) { placeMap(mapPlan(line)!); return; }
     if (line.startsWith(DIAGRAM[0])) { placeDiagram(diaPlan(line)!); return; }
+    if (line.startsWith(RECHNEN[0])) { placeRechnen(sumPlan(line)!); return; }
     const plotSpec = decodePlot(line);
     if (plotSpec !== null) {
-      const ps = parsePlot(plotSpec);
-      const p = ps && planPlot(ps, { width: s.pageW - 2 * s.margin, xh, lineH: s.lineH, maxRows: Math.floor((s.pageH - 2 * s.margin) / s.lineH) - 2 });
+      const p = plotPlan(plotSpec);
       if (p) { placePlot(p); return; }
-      line = `plot: ${plotSpec}`; // not a formula the app can draw: just write it
+      const fig = figurSpec(plotSpec);
+      line = fig !== null ? figurText(fig) : plotSpec.startsWith(RAUM) ? plotSpec : `plot: ${plotSpec}`; // not a formula the app can draw: just write it
     }
     let emph = false, marking = false, ringing = false, boxing = false;
     const indent = line.length - line.replace(new RegExp(`^${INDENT}+`), '').length; // steps of a nested list item
     lineX += indent * 2 * xh;
-    hang = indent * 2 * xh;
-    heading = line.startsWith(HEAD);
-    const size = heading ? 1.3 : 1; // headings are written a bit bigger
-    for (let token of line.split(/\s+/).filter(Boolean).flatMap(fit)) {
+    hang = indent * 2 * xh; hangX = null;
+    if (plan) { rightEdge = colR; hangX = plan.base + plan.hang; }
+    inset = plan ? 0 : Math.min(hang + (/^(?:[•\-–*]|\d{1,2}[.)]|\d{0,2}[a-z]\)) /.test(strip(line).trimStart()) ? 2.5 * xh : 0), 0.6 * (colR - colL));
+    let started = false;
+    const size = !heading ? 1 : line.startsWith(HEAD + HEAD) ? 1.12 : 1.3; // headings are written a bit bigger
+    const toks = (plan?.tokens ?? line.split(/\s+/).filter(Boolean)).flatMap((t, k) => fit(t).map((x, n): [number, string] => [n ? -1 : k, x])), bare = toks.map((t) => strip(t[1]));
+    para = plan || inBlock || heading ? null : { rows: 0, rest: [] };
+    for (let [j, [k, token]] of toks.entries()) {
+      if (para) para.rest = bare.slice(j);
+      if (plan) {
+        const at = plan.at.get(k);
+        if (plan.rows.has(k)) { if (deep > y + s.lineH - 2.1 * xh) lineDown = Math.max(lineDown, 1); newLine(); /* clear of a fraction or matrix in the row above */ rightEdge = colR; lineX = plan.base + at!; }
+        else if (at !== undefined) lineX = Math.max(lineX - (k ? 0.35 * xh : lineX), plan.base + at + gauss() * 0.04 * xh);
+      }
       if (token.startsWith(STRUCT[0]) && token.endsWith(STRUCT[1])) { // clean() puts spaces around it
         const spec = token.slice(1, -1).replace(/\u0010/g, ' '), mol = molecule(spec);
         if (mol) {
@@ -862,7 +1220,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const am = ARROWS.exec(token);
       if (am) { drawArrow(am, size); continue; }
       const word = token.replace(/[\u0001-\u0006\u0014-\u0018\u001b\u001c\u001f]/g, '');
-      if (token.includes(EMPH[0])) emph = true;
+      if (token.includes(EMPH[0])) { emph = true; twice = token.includes(EMPH[0] + EMPH[0]); }
       if (token.includes(MARK[0])) marking = true;
       if (token.includes(CIRC[0])) ringing = true;
       if (token.includes(BOX[0])) boxing = true;
@@ -879,25 +1237,41 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const first = lineX === lineStart + hang;
       // no two bullets look alike (a bit bigger or smaller, higher or lower), but they stand in one column: the line's wandering
       // left edge does not move them, only a hair of their own
-      const bullet = first && /^(?:[•\-–*]|\d{1,2}[.)])$/.test(word);
-      if (bullet) lineX = colL + 0.6 + (rand() - 0.5) * 0.3;
-      const fr = FRACTION.exec(word);
-      const wd = word.includes(ROOT[0]) ? layoutRun(word, size) : fr ? layoutFrac(fr[1], fr[2], fr[3], size) : layoutWord(flatFrac(word), bullet ? size * (0.85 + 0.3 * rand()) : size);
+      const bullet = first && !started && /^(?:[•\-–*]|\d{1,2}[.)])$/.test(word);
+      started = true;
+      if (bullet) lineX = colL + hang + 0.6 + (rand() - 0.5) * 0.3;
+      const wd = layoutToken(word, bullet ? size * (0.85 + 0.3 * rand()) : size), built = wd.bars.some((b) => !b.deco) || isForm(word);
       const lift = bullet ? (rand() - 0.5) * 0.2 * xh : 0;
+      // "| · 2" behind a reaction (no column of steps there): it stands clearly apart from the formula
+      if (!plan && word === '|' && lineX > lineStart && /^[·:*+\-–]/.test(bare[j + 1] ?? '') && !bare.slice(j + 1).includes('|')) lineX += 2 * xh;
+      if (lineX > lineStart && bare[j - 1] === '|' && ROMAN.test(bare[j])) lineX += 1.2 * xh;
       // lineX is where the next word's ink starts
-      if (lineX > lineStart && lineX - wd.inkL + wd.inkR > rightEdge) wrap();
-      const [wTop, wBot] = wd.bars.length ? extentY(wd, size) : [-1.5 * xh * size, 0]; // plain words: up to their ascenders
+      let room = lineX - wd.inkL + wd.inkR;
+      if (!plan && !bullet && /^[=≈≠<>≤≥+\-±·]$/.test(word) && toks[j + 1] && room > rightEdge - 15 * xh && room <= rightEdge) room += wordGapMm(1) + calcW(toks[j + 1][1]); // "c =" never ends a line: the sign goes down with its number
+      let n = j + 1;
+      while (!plan && n < j + 4 && n < bare.length && glued(bare[n - 1], bare[n])) n++; // "z. B." stays together
+      if (lineX > lineStart && room + roughW(bare.slice(j + 1, n)) > rightEdge) wrap();
+      // plain words: up to their ascenders; with a raised bracket up to their real ink
+      // So does what stands right below a fraction or its underline, many hands write digits and capitals taller; 0.25: the bands measure a bit generously.
+      const below = !inCell && lineX < prevDeepR && Math.max(prevDeep, prevUnder) > y - s.lineH + 0.5 * xh;
+      const [wTop, wBot] = built ? extentY(wd, size) : [word.includes('^') || below ? Math.min(-1.5 * xh * size, extentY(wd, size)[0] + (below ? 0.25 * xh : 0)) : -1.5 * xh * size, 0];
       // A fraction or root that would just touch the one above (formula, then the numbers put in) is written a little lower,
       // like a pupil squeezes it in: the line stays where it is. Only a real overlap skips a line.
-      const tight = prevDeep + 0.15 * xh - (y + wTop), nudge = wd.bars.length && tight > 0.15 * xh && tight <= 0.75 * xh ? tight : 0;
-      if (!nudge) clearAbove(wTop);
-      if (wd.bars.length) deep = Math.max(deep, y + wBot + nudge);
+      const form = word.includes(FORM[0]);
+      let hit = -Infinity; // the tail of a g or y in the line above, right over the fraction
+      if (built && !form && !inBlock) for (const p of page!.glyphs.slice(0, from.g)) { const [a, b] = inkX(p.g, p.m); if (b > lineX && a < lineX - wd.inkL + wd.inkR) hit = Math.max(hit, inkY(p.g, p.m)[1]); }
+      const tight = Math.max(prevDeep, hit) + 0.15 * xh - (y + wTop); // under a heading's line there is no squeezing in, see clearAbove
+      let nudge = built && !form && tight > 0.15 * xh && tight <= 0.75 * xh ? tight : 0;
+      if (!nudge) clearAbove(wTop, form, hit);
+      if (built && !inBlock && y + wBot + nudge > s.pageH - 0.4 * s.margin && y > s.margin + 1.5 * s.lineH) { carryLine(); nudge = 0; clearAbove(wTop, form); } // a tall matrix would run off the page
+      if (built) deep = Math.max(deep, y + wBot + nudge);
+      if (form && !inBlock) { const down = Math.ceil((wBot - s.lineH + 1.6 * xh) / s.lineH); if (down > lineDown) { lineDown = down; formDown = true; } }
       const ox = lineX - wd.inkL;
-      if (wd.bars.length) deepR = Math.max(deepR, ox + wd.inkR);
+      if (built) deepR = Math.max(deepR, ox + wd.inkR);
       const plain = flatFrac(word).replace(/\u0010/g, ' ');
       if (rec) rec.text += ` ${plain}`;
       else page!.lines.push(rec = { text: plain });
-      for (const b of wd.bars) pulled(ox + b.x0, y + drift(ox + b.x0) + b.y0 + nudge, ox + b.x1, y + drift(ox + b.x1) + b.y1 + nudge, FINE); // fraction bars
+      drawBars(wd.bars, ox, nudge);
       let prevM: Mat | null = null, prevG: GlyphMeta | null = null;
       for (const it of wd.items) {
         const m: Mat = [...it.m];
@@ -914,7 +1288,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
         prevM = m; prevG = it.g;
       }
       for (const ms of wd.missing) page!.missing.push({ ...ms, x: ms.x + ox, y: ms.y + y + drift(ms.x + ox) });
-      if (emph) under = { x0: under?.x0 ?? ox + wd.inkL, x1: ox + wd.inkR };
+      if (emph) under = { x0: under?.x0 ?? ox + wd.inkL, x1: ox + wd.inkR, bot: Math.max(under?.bot ?? 0, built ? wBot + nudge : 0) };
       if (marking) {
         // the highlighter runs from the first to the last letter: a comma, full stop or bracket at the edge stays plain
         let l = Infinity, r = -Infinity;
@@ -925,35 +1299,53 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       if (ringing || boxing) {
         let top = ring?.top ?? Infinity, bot = ring?.bot ?? -Infinity;
         for (const p of wd.items.length ? page!.glyphs.slice(-wd.items.length) : []) { const [a, b] = inkY(p.g, p.m); top = Math.min(top, a); bot = Math.max(bot, b); }
+        for (const b of wd.bars) { top = Math.min(top, y + nudge + Math.min(b.y0, b.y1)); bot = Math.max(bot, y + nudge + Math.max(b.y0, b.y1)); }
         ring = { box: boxing, x0: ring?.x0 ?? ox + wd.inkL, x1: ox + wd.inkR, top, bot, lead: ring?.lead ?? first };
       }
       const moved = close(); // a box that went up beside the line above takes the pen with it
       // people leave a bit more room after a full stop, and some after a comma: its ink is low and small, the next word would look glued on
       const sentenceEnd = /[.!?]["“”»)]*$/u.test(word) ? 0.3 * xh : /[,;:]["“”»)]*$/u.test(word) ? 0.2 * xh : 0;
-      lineX = ox + moved + wd.inkR + sentenceEnd + roomAfter +Math.max(0.6 * xh, ((s.wordGap ?? DEFAULT_WORD_GAP) - 0.15 * h) * xh * size * (1 + gauss() * 0.1 * sig));
+      lineX = ox + moved + wd.inkR + sentenceEnd + roomAfter + Math.max(0.85 * Math.min(1, s.wordGap ?? DEFAULT_WORD_GAP) * xh, ((s.wordGap ?? DEFAULT_WORD_GAP) - 0.15 * h) * xh * size * (1 + gauss() * 0.1 * sig));
       // a list item's wrapped lines start under its text, not under the bullet
-      if (bullet) hang = lineX - lineStart;
+      if (bullet || (first && !plan && /^\d{0,2}[a-z]\)$/.test(word))) hangX = lineX;
     }
   };
 
   // Flash cards and note boxes (cards.ts marks their lines): the lines are written into columns inside a ruled frame.
   // A block is never split over two pages: one that does not fit moves to the next page as a whole.
   // One taller than a whole page is written as plain lines instead.
-  /** split: where the first of two columns ends (share of the width). Without a frame (Cornell rows) the block tiles with the next one; returns its extent then, null if it became plain lines. */
-  function placeBlock(cols: string[][], gap: boolean, split = 0.5, frame = true) {
-    const L = s.lineH, l = s.margin, r = s.pageW - s.margin, pad = 1.2 * xh, xs = cols.length > 1 ? [l, l + split * (r - l), r] : [l, r];
+  /** split: where the first of two columns ends (share of the width), or the edges of a table row's cells (page mm). Without a frame (Cornell rows) the block tiles with the next one; returns its extent then, null if it became plain lines. */
+  const CELL_PAD = 0.7; // air left and right inside a table cell, in x-heights
+  function placeBlock(cols: string[][], gap: boolean, split: number | number[] = 0.5, frame = true, above = 0, centre: boolean[] = []) {
+    const cells = Array.isArray(split), L = s.lineH, l = s.margin, r = s.pageW - s.margin, pad = (cells ? CELL_PAD : 1.2) * xh, xs = cells ? split : cols.length > 1 ? [l, l + split * (r - l), r] : [l, r];
     const yStart = y;
     if (gap && y > s.margin + L) y += L; // a free line between the text above and the frame
+    let tall = cells && cols.flat().some((c) => c.includes(FRAC[0]) || c.includes(ROOT[0])) ? 0.5 * L : 0; // a fraction in a table: the row is two lines high, its text in the middle
+    if (cells) for (const w of cols.flat().join(' ').split(/\s+/)) if (w.includes(FORM[0])) tall = Math.max(tall, Math.ceil((0.05 * xh + above - extentY(layoutRun(strip(w), 1), 1)[0] - 0.7 * L) / (0.5 * L)) * 0.5 * L); // a matrix: as high as it needs
+    y += tall;
     let y0 = y, end = y0 + (frame && cols.length > 1 ? L : 0); // a card is at least two lines tall
     const P = page!, at = { g: P.glyphs.length, c: P.connectors.length, m: P.missing.length, l: P.lines.length, k: P.marks.length };
-    inBlock = true;
+    inBlock = true; inCell = cells;
     cols.forEach((lines, c) => {
-      colL = xs[c] + (frame || c ? pad : 0); colR = xs[c + 1] - (frame || c < cols.length - 1 ? pad : 0); y = y0 - L; lineDown = 0; deep = -Infinity; prevLine = null;
-      for (const line of lines) { newLine(); writeLine(line); }
+      colL = xs[c] + (frame || cells || c ? pad : 0); colR = xs[c + 1] - (frame || cells || c < cols.length - 1 ? pad : 0); y = y0 - L; lineDown = 0; deep = -Infinity; if (!cells) underY = -Infinity; prevLine = null; rec = null;
+      prevInk = frame ? y0 - Math.max(0.8 * L, 2.1 * xh) + 0.2 * xh : -Infinity;
+      const g0 = P.glyphs.length, c0 = P.connectors.length, m0 = P.missing.length;
+      underY = -Infinity; // an underline in the cell beside it does not push this one down
+      const steps = cells ? [] : planSteps(lines, true);
+      let base = 0;
+      for (const [k, line] of lines.entries()) { newLine(); base ||= lineStart; writeLine(line, steps[k] && { ...steps[k], base }); }
       closeUnderline(); closeMark(); closeRing(); accentLine();
-      end = Math.max(end, y + lineDown * L);
+      if (centre[c] && P.glyphs.length > g0) { // numbers of a value table stand in the middle of their cell
+        const ink = P.glyphs.slice(g0).map(({ g, m }) => inkX(g, m)), dx = (colL + colR - Math.min(...ink.map((q) => q[0])) - Math.max(...ink.map((q) => q[1]))) / 2;
+        for (const q of P.glyphs.slice(g0)) q.m[4] += dx;
+        for (const q of P.connectors.slice(c0)) for (const t of q.p) t[0] += dx;
+        for (const q of P.missing.slice(m0)) q.x += dx;
+      }
+      const air = cells ? tall + 0.3 * L : frame ? 0.45 * L : L - 1.6 * xh; // below the last baseline, before the frame or the next text
+      end = Math.max(end, y + lineDown * L, y + Math.ceil((deep + 0.1 * xh - air - y) / L) * L);
     });
-    inBlock = false; colL = l; colR = r; heading = false;
+    end += tall;
+    inBlock = inCell = false; colL = l; colR = r; heading = false;
     if (end - y0 > s.pageH - 2 * s.margin - 2 * L) {
       P.glyphs.length = at.g; P.connectors.length = at.c; P.missing.length = at.m; P.lines.length = at.l; P.marks.length = at.k;
       y = yStart - L; lineDown = 0; deep = -Infinity;
@@ -973,6 +1365,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     }
     y = end; rec = null; deep = -Infinity;
     from = { g: page!.glyphs.length, c: page!.connectors.length, m: page!.missing.length, k: page!.marks.length };
+    if (cells) { lineDown = 0; return { x: xs[1], top: y0 - tall - 0.7 * L, bot: end + 0.3 * L }; }
     if (!frame) { lineDown = 0; return { x: xs[1], top: y0 - 0.75 * L, bot: end + 0.25 * L }; }
     const top = y0 - Math.max(0.8 * L, 2.1 * xh), bot = end + 0.45 * L;
     rule(l, top, r, top); rule(r, top, r, bot); rule(r, bot, l, bot); rule(l, bot, l, top);
@@ -982,34 +1375,120 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   }
 
   // Short calculations, a) b) c): two beside each other like in an exercise book, instead of one long column at the left edge.
-  const TASK = new RegExp(`^${HEAD}?(?:${EMPH[0]})?(?:[a-z]|\\d{1,2})\\)`), CALC = /^[^•]*[=≈<>≤≥]/;
+  const TASK = new RegExp(`^${HEAD}*(?:${EMPH[0]})?(?:[a-z]|\\d{1,2}[a-z]?)\\)`), CALC = /^[^•]*[=≈<>≤≥]/;
   /** Width of a calculation line with its fractions and roots the way they are written (measure() takes a fraction as 1/2 in a row). */
   const calcW = (line: string) => line.split(/\s+/).map(strip).filter(Boolean).reduce((a, w) => {
-    const fr = FRACTION.exec(w), d = ARROWS.test(w) ? { inkL: 0, inkR: 4 * xh } : w.includes(ROOT[0]) ? layoutRun(w, 1) : fr ? layoutFrac(fr[1], fr[2], fr[3], 1) : layoutWord(flatFrac(w), 1);
+    const d = ARROWS.test(w) ? { inkL: 0, inkR: 4 * xh } : layoutToken(w, 1);
     return a + d.inkR - d.inkL + wordGapMm(1);
   }, -wordGapMm(1));
+  /**
+   * The steps of a calculation, as in an exercise book: their equals signs stand exactly under each other, what is done to both
+   * sides ("| +3") stands in a column of its own behind them, and a long one breaks before = + - · and goes on beside the equals sign.
+   * Places (mm) count from where the calculation's first line starts. undefined: an ordinary line.
+   */
+  function planSteps(ls: string[], task = false): (Omit<StepPlan, 'base'> | undefined)[] {
+    const out: (Omit<StepPlan, 'base'> | undefined)[] = ls.map(() => undefined), max = 0.97 * (colR - colL - 1), gap = wordGapMm(1);
+    for (let i = 0; i < ls.length; i++) {
+      if (ls[i] && !ls[i - 1]) { let e = i; while (ls[e]) e++; if (ls.slice(i, e).some(isProgram)) { i = e; continue; } }
+      const group: { i: number; p: Step; w: number[] }[] = [];
+      let j = i;
+      for (; j < ls.length; j++) {
+        if (!ls[j] && group.length && ls[j - 1] && ls[j + 1] && parseStep(ls[j + 1])) continue; // display formulas come with an empty line between them
+        const width = (p: Step) => p.tokens.map((t, n) => (ARROWS.test(strip(t)) ? 3.3 * xh + gap : strip(t) ? calcW(t) + gap + (strip(t) === '|' && ROMAN.test(strip(p.tokens[n + 1] ?? '')) ? 1.2 * xh : 0) : 0));
+        let p = ls[j].startsWith(INDENT) && !task ? null : parseStep(ls[j]); // indented outside a) b): a list or program code
+        if (!p) break;
+        let w = width(p);
+        const apart = sum(w) > max ? parseStep(ls[j], true) : null; // too long and written without spaces
+        if (apart) w = width(p = apart);
+        if (w.some((v) => v > max)) break; // one piece wider than the line: written like any other text, which splits it
+        group.push({ i: j, p, w });
+      }
+      if (!group.length) continue;
+      const lead = (g: (typeof group)[number]) => sum(g.w.slice(0, g.p.eq)), rest = (g: (typeof group)[number]) => sum(g.w.slice(g.p.eq, g.p.op));
+      const near = group.filter((g) => lead(g) <= 0.5 * max); // one very long left side does not push all the others to the right
+      const eq = group.length > 1 ? Math.max(0, ...near.map(lead)) * 1.02 : lead(group[0]);
+      const left = (g: (typeof group)[number]) => (lead(g) > eq || (eq + rest(g) > max && lead(g) + rest(g) <= max) ? lead(g) : eq); // moved over it would not fit: it starts at the edge
+      const ops = group.filter((g) => g.p.op < g.p.tokens.length), tight = group.length > 1 && group.every((g, k) => !k || g.i > group[k - 1].i + 1), opW = Math.max(0, ...ops.map((g) => sum(g.w.slice(g.p.op))));
+      const opX = Math.min(Math.max(0, ...ops.map((g) => left(g) + rest(g))) + 1.2 * xh, Math.max(0, max - opW));
+      for (const g of group) {
+        const { p, w } = g, e = left(g), total = e + rest(g);
+        if (lead(g) > 0.9 * max || w.some((v, k) => k > p.eq && e + w[p.eq] + v > max) || (group.length === 1 && !ops.length && total <= max)) continue; // hardly anything fits behind the equals sign: an ordinary line
+        const at = new Map([[p.start, e - sum(w.slice(p.start, p.eq))], [p.eq, e]]), start = at.get(p.start)!;
+        const from = (k: number) => (isRel(p.tokens[k]) ? e : breakRank(p, k) === 3 ? start : e + w[p.eq]);
+        const rows = breakRows(p, w, max + gap, start - sum(w.slice(0, p.start)), from);
+        for (const k of rows) at.set(k, from(k));
+        const last = rows.at(-1), pen = last === undefined ? total : from(last) + sum(w.slice(last, p.op));
+        if (p.op < p.tokens.length) { at.set(p.op, opX); if (pen > opX + 0.3 * xh) { if (pen + opW <= max + gap) at.delete(p.op); else rows.push(p.op); } } // no room beside it: below, in the same column
+        out[g.i] = { tokens: p.tokens, at, rows: new Set(rows), hang: e + w[p.eq], end: Math.max(rows.length ? max : total, p.op < p.tokens.length ? opX + opW : 0) };
+      }
+      const head = out[i];
+      if (head) head.need = sum(group.map((g) => (/[\u0011\uF709]/.test(ls[g.i]) ? 2 : 1) + (out[g.i]?.rows.size ?? 0))) + (tight ? 0 : j - i - group.length);
+      if (tight) for (const g of group) if (out[g.i]) out[g.i]!.tight = true;
+      i = j - 1;
+    }
+    return out;
+  }
   /** The lines of the task that starts at line i, its calculation one step in under the label; null if it is something else (text, a list). */
   const taskAt = (i: number): { lines: string[]; width: number; end: number } | null => {
     if (!TASK.test(lines[i] ?? '')) return null;
     let end = i + 1;
     while (lines[end] && !TASK.test(lines[end])) end++;
     const own = lines.slice(i, end), W = s.pageW - 2 * s.margin;
-    if (!own.some((l) => CALC.test(l)) || own.some((l) => /^[•\-–\u0019\u0018]|[\uF701-\uF7FF]/.test(l) || l.includes(STRUCT[0]))) return null;
+    if (!own.some((l) => CALC.test(l)) || own.some((l) => /^[•\-–\u0019\u0018]|[\uF701-\uF708\uF710-\uF7FF]/.test(l) || l.includes(STRUCT[0]))) return null;
     if (own.length > 1 && /^\S+$/.test(own[0])) own.splice(0, 2, `${own[0]} ${own[1]}`); // a bare "a)" starts the calculation's first line
     const width = Math.max(...own.map((l, k) => 1.03 * calcW(l) + (k ? 2 * xh : 0))) + 2.4 * xh; // and the space between the columns
-    return width > W ? null : { lines: own.map((l, k) => (k ? INDENT + l : l)), width, end };
+    const wide = Math.max(width, ...planSteps(own.map((l, k) => (k ? INDENT + l : l)), true).map((p) => (p ? p.end + 2.4 * xh : 0)));
+    return wide > W ? null : { lines: own.map((l, k) => (k ? INDENT + l : l)), width: wide, end };
   };
+  /** Edges of a table's columns (page mm): as wide as their longest cell; too wide together, they share what is left beyond each one's longest word. even: columns of a value table, all equally wide. Null: does not fit at all. */
+  const tableCols = (rows: string[][], even: boolean[]): number[] | null => {
+    const W = s.pageW - 2 * s.margin, room = 2 * CELL_PAD * xh + 0.25 * xh, n = rows[0].length;
+    const max = (f: (c: string) => number) => Array.from({ length: n }, (_, k) => 1.15 * cellSize * Math.max(2 * xh, ...rows.map((r) => (r[k] ? f(r[k]) : 0))) + room);
+    const full = max(calcW), least = max((c) => Math.max(...c.split(/\s+/).map(calcW)));
+    for (const a of [full, least]) { const w = Math.max(...a.filter((_, k) => even[k])); even.forEach((e, k) => { if (e) a[k] = w; }); }
+    if (rows.some((r) => r.some((c) => c.includes(STRUCT[0]))) || sum(least) > W) return null;
+    const over = sum(full) - sum(least), share = over > 0 ? Math.min(1, (W - sum(least)) / over) : 1;
+    return full.reduce((xs, w, k) => [...xs, xs[k] + least[k] + (w - least[k]) * share], [s.margin]);
+  };
+  const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
   const skipBlank = (i: number) => { while (lines[i] === '') i++; return i; };
 
-  const lines = expandMaps(text);
+  const GRID = new RegExp(`^${FORM[0]}[a-zA-Z]\\d`);
+  const STEP = /^(?![•\-–]\s)[^:]*[=≈<>≤≥]/;
+  const lines = expandMaps(text), steps = planSteps(lines);
+  const LABEL_LINE = new RegExp(`^${EMPH[0]}[^${EMPH[1]}]*${EMPH[1]}:?$`);
+  /** Further lines that stay with the first one of a paragraph: all of a short one (up to three lines), else the second. */
+  const start = (i: number) => {
+    if (/[\uF700-\uF7FF\u0006\u0019\u000E]/.test(lines[i])) return 0;
+    const n = Math.ceil(roughW(lines[i].split(/\s+/).map(strip)) / (0.95 * (s.pageW - 2 * s.margin)));
+    return n > 3 ? 1 : Math.max(0, n - 1);
+  };
+  /** Lines that must follow line i on the same page: what a heading stands over, and the first step of the calculation a text asks for. */
+  const keep = (i: number): number => {
+    const next = skipBlank(i + 1), own = steps[i]?.need ?? 0;
+    if (own > 1 && own * s.lineH <= 0.5 * (s.pageH - 2 * s.margin)) return own - 1; // a short calculation is not torn apart
+    if (!lines[i] || !lines[next] || !(lines[i].startsWith(HEAD) || LABEL_LINE.test(lines[i]) || (!parseStep(lines[i]) && parseStep(lines[next]) && next - i <= 2) || (strip(lines[i]).endsWith(':') && next - i <= 2))) return 0;
+    return Math.min(2, next - i) + (keep(next) || (steps[next] ? 0 : start(next)));
+  };
+  let base = 0;
   newLine(true);
   for (let i = 0, afterBlock = false; i < lines.length; i++) {
     const line = lines[i], kind = line.at(-1), body = (x: string) => x.slice(0, -1).trimEnd();
     if (afterBlock && !line) { afterBlock = false; continue; } // the frame already keeps its distance
+    if (!line && steps[i - 1]?.tight && steps[i + 1]?.tight && !TASK.test(lines[i + 1])) continue; // every step a formula of its own: no empty line between them
     const gap = i > 0 && !afterBlock && !!lines[i - 1];
+    if (!line && formDown && !(GRID.test(lines[i - 1] ?? '') && GRID.test(lines[i + 1] ?? ''))) lineDown--; // a matrix or system right under another: their brackets would run into each other
+    const was = lineStart;
     if (i > 0) newLine();
-    if (line.startsWith(HEAD) && i + 1 < lines.length) roomFor(lines[i + 1] ? 1 : 2); // a heading never stays alone at the bottom of a page
+    // the steps of a calculation stand under each other, only whole paragraphs wander
+    if (i > 0 && !TASK.test(line) && STEP.test(line) && STEP.test(lines[i - 1])) { lineStart = lineX = was + gauss() * 0.1 * xh; marginWalk = lineStart - colL - 1; }
+    if (keep(i) || (line.startsWith(HEAD) && i + 1 < lines.length)) roomFor(keep(i) || 1); // a heading never stays alone at the bottom of a page
+    const graph = line ? decodePlot(lines[lines[i + 1] ? i + 1 : i + 2] ?? '') : null;
+    if (graph !== null) roomFor((plotPlan(graph, 2)?.rows ?? 0) + 1); // "c) Graph" goes to the next page with its graph
+    const drawn = line && !line.startsWith(RECHNEN[0]) ? lines[lines[i + 1] ? i + 1 : i + 2] ?? '' : '';
+    if (drawn.startsWith(RECHNEN[0])) roomFor(sumPlan(drawn)!.rows + 1); // so does "a)" with its calculation
     const one = taskAt(i);
+    closeBelow = !!lines[i + 1] && (line.startsWith(HEAD + HEAD) || LABEL_LINE.test(line));
     if (one) {
       const W = s.pageW - 2 * s.margin, at = skipBlank(one.end), next = taskAt(at), two = next && one.width + next.width <= W ? next : null;
       // the right one starts in the middle of the page, unless one of them needs more than half
@@ -1025,9 +1504,42 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       i--;
       return out;
     };
-    afterBlock = kind === CARD[0] || kind === NOTE;
+    afterBlock = kind === CARD[0] || kind === NOTE || kind === TABLE[1];
     if (kind === CARD[0]) { i++; placeBlock([[body(line)], take(CARD[1])], gap); }
     else if (kind === NOTE) placeBlock([take(NOTE)], gap);
+    else if (kind === TABLE[1]) {
+      const own: string[] = [];
+      while (lines[i]?.endsWith(TABLE[1])) own.push(body(lines[i++])); // not take(): an empty line ends a table, the next one has its own columns
+      i--;
+      const cells = own.map((r) => r.split(TABLE[0]).map((c) => c.trim())), n = Math.max(...cells.map((r) => r.length));
+      const rows = cells.map((r) => [...r, ...Array<string>(n - r.length).fill('')]);
+      const even = rows[0].map((_, k) => k > 0 && rows.every((r) => strip(r[k]).replace(/\uF709[a-z]+\uF70A|\uF70B/g, '').length < 5 && !r[k].includes(FRAC[0])));
+      let xs: number[] | null = null;
+      for (const size of [0.92, 0.84, 0.76]) { cellSize = size; if ((xs = tableCols(rows, even))) break; } // a little smaller than the text, so tall letters clear the lines; too wide: smaller still, like squeezing it in by hand
+      if (!xs) { // shortcut: a table wider than the page even so becomes lines "a – b"; turn the page (Querformat) or write smaller to get the lines drawn
+        cellSize = 1;
+        const dash = lib.has('–') ? ' – ' : ' - ';
+        rows.forEach((r, k) => { if (k) newLine(); writeLine(k ? r.filter(Boolean).join(dash) : EMPH[0] + r.filter(Boolean).join(dash) + EMPH[1]); });
+        continue;
+      }
+      let seg = null as { top: number; bot: number; on: Page } | null;
+      const edges = xs, close = () => { if (seg) for (const x of edges) rule(x, seg.top, x, seg.bot, seg.on); seg = null; };
+      const across = (at: number) => rule(edges[0], at, edges.at(-1)!, at);
+      roomFor(2); // the header never stands alone at the bottom of a page
+      rows.forEach((r, k) => {
+        if (k) newLine();
+        const b = placeBlock(r.map((c) => (c ? [c] : [])), k === 0 && gap, edges, false, 0, even);
+        if (!b || seg?.on !== page!) close();
+        if (!b) return;
+        if (!seg) across(b.top + (k ? 0 : -0.1 * s.lineH));
+        across(b.bot);
+        if (!k) across(b.bot - 0.28 * xh); // the header: a double line, on its side: the row below needs its room
+        seg = { top: seg?.top ?? b.top, bot: b.bot, on: page! };
+      });
+      close();
+      cellSize = 1;
+      lineDown = 1;
+    }
     else if (kind === CORNELL[0] || kind === CORNELL[1]) {
       // Cornell notes: rows of cue | notes, one pen line between the columns on every page, the summary below a line across
       let seg = null as { x: number; top: number; bot: number; on: Page } | null;
@@ -1047,7 +1559,12 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       }
       close();
     }
-    else writeLine(kind === CARD[1] || kind === CORNELL[2] ? body(line) : line); // an answer that lost its question is just text
+    else if (steps[i]) {
+      if (!steps[i - 1] && !(steps[i - 2] && !lines[i - 1])) base = lineStart;
+      lineStart = lineX = base;
+      writeLine(line, { ...steps[i]!, base });
+    }
+    else { if (line && !keep(i) && start(i)) roomFor(start(i)); writeLine(kind === CARD[1] || kind === CORNELL[2] ? body(line) : line); } // an answer that lost its question is just text
   }
   closeUnderline(); closeMark(); closeRing(); accentLine();
   return { pages, missing: missingSet };

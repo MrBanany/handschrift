@@ -133,7 +133,10 @@ describe('diagram: laid out', () => {
       const deg = (Math.min(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / len) * (180 / Math.PI);
       if (len > 2 * S.xh && deg < 5) offAxis.push(deg); // meant level or plumb
       // never through a letter (its ink rectangle, less a hair)
+      // (an underline goes straight through the tails of a word that has several of them: stopping for each would chop it up)
+      const tails = page.glyphs.filter((g) => /[gjpqy]/.test(g.g.key) && inkX(g.g, g.m)[0] < b[0] && inkX(g.g, g.m)[1] > a[0] && inkY(g.g, g.m)[0] < a[1] && inkY(g.g, g.m)[1] > a[1]);
       for (const g of page.glyphs) {
+        if (deg < 5 && tails.length > 1 && tails.includes(g)) continue;
         const [l, r] = inkX(g.g, g.m), [t, u] = inkY(g.g, g.m);
         for (const [x, y] of pts) expect(x > l + 0.05 && x < r - 0.05 && y > t + 0.05 && y < u - 0.05, `${g.g.key} at ${x.toFixed(1)},${y.toFixed(1)}`).toBe(false);
       }

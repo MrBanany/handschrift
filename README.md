@@ -51,4 +51,10 @@ Module: `template/` (Vorlage), `import/` (PDF/Bild laden), `segmentation/` (Pass
 `sheet/` (Arbeitsblatt ausfüllen, zurzeit aus: `SHEETS` in `main.ts`; Felder suchen, Prompt, Antwort der KI lesen, in die Felder schreiben, PDF),
 `renderer/` (Layout mit Variation, Zeichnen), `export/` (PNG, PDF, `.goodnotes`, Teilen, Zwischenablage).
 
-Die GoodNotes-Vorlage in `src/export/goodnotes-template.ts` stammt aus [InkLift](https://github.com/yellowHatpro/InkLift) (MIT-Lizenz, Ashutosh Aswal).
+## Lizenzen
+
+© 2026–2027 MrBanany, alle Rechte vorbehalten: Die App darf jeder kostenlos benutzen, der Code darf nicht kopiert oder als eigene App angeboten werden (siehe [`LICENSE`](LICENSE)). Nur diese übernommenen Teile haben eigene Lizenzen:
+
+- GoodNotes-Vorlage in `src/export/goodnotes-template.ts`: aus [InkLift](https://github.com/yellowHatpro/InkLift) (MIT, Ashutosh Aswal), zum Teil abgeleitet aus einer Beispieldatei von [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) (MIT).
+- Schriften in `src/glyphstore/fonts/`: SIL Open Font License 1.1.
+- Volle Texte: [`public/lizenzen.txt`](public/lizenzen.txt). Die Lizenzen der Programmpakete schreibt der Build nach `lizenzen-pakete.md`.

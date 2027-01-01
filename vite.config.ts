@@ -30,4 +30,4 @@ const counter = {
 };
 
 // Relative base: works on GitHub Pages under any repository name.
-export default defineConfig({ base: './', plugins: [swBuildId, counter] });
+export default defineConfig({ base: './', plugins: [swBuildId, counter], build: { license: { fileName: 'lizenzen-pakete.md' } } });

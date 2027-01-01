@@ -67,7 +67,7 @@ function evenPen(vs: Variant[], amount: number): Variant[] {
     return lazy({
       ...v, strokeW: v.strokeW * f,
       entry: v.entry && { ...v.entry, w: v.entry.w * f }, exit: v.exit && { ...v.exit, w: v.exit.w * f },
-    }, 'alpha', () => widenCached(v, d, 3.4 * goal)); // dots about 3.4 pen widths across
+    }, 'alpha', () => widenCached(v, d, Math.min(15, 2 + 2.6 * goal))); // dots about three pen widths across, with a thick pen less
   });
 }
 

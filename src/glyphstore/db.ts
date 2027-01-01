@@ -1,3 +1,4 @@
+import { settle } from '../scan/derive';
 import type { Variant } from './types';
 
 /** Samples imported before handwriting sets existed belong to this set. */
@@ -45,7 +46,8 @@ export async function listSets(): Promise<string[]> {
   const keys = await tx<IDBValidKey[]>('readonly', (s) => s.index('set').getAllKeys());
   return [...new Set(keys.map((k) => (k as [string, string])[0]))].sort((a, b) => a.localeCompare(b, 'de'));
 }
-export const loadSet = (set: string) => tx<Variant[]>('readonly', (s) => s.index('set').getAll(set));
+/** All samples of a handwriting. Characters put together by the app step back as soon as there is a written one. */
+export const loadSet = async (set: string) => settle(await tx<Variant[]>('readonly', (s) => s.index('set').getAll(set)));
 // Per-set settings kept in localStorage as `<name>:<set>`; they travel with the set (backup, rename, delete).
 const PREFS = ['style', 'cursive', 'review'];
 const DIRTY = 'dirty'; // ms timestamp of the first change since the last backup (not part of a backup)
@@ -156,6 +158,7 @@ function cleanVariant(raw: unknown): Variant {
     strokeW: num(v.strokeW, 0, MAX_SIDE, `„${v.key}“ strokeW`),
   };
   if (v.connected !== undefined) { if (typeof v.connected !== 'boolean') bad('connected'); out.connected = v.connected as boolean; }
+  if (v.cut !== undefined) { if (v.cut !== 'l' && v.cut !== 'r' && v.cut !== 'lr') bad('cut'); out.cut = v.cut as Variant['cut']; }
   if (v.scale !== undefined) out.scale = num(v.scale, 0.2, 5, `„${v.key}“ scale`);
   return out;
 }

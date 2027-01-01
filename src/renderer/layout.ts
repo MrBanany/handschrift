@@ -148,6 +148,21 @@ function inkAnchor(g: GlyphMeta, side: 'l' | 'r'): Anchor | null {
   return null;
 }
 
+/**
+ * Samples cut out of joined words end where the pen ran on. Of those, take the ones that fit here: the connecting stroke arrives as high as the
+ * last letter left off, and no loose end at the start or end of a word. Other samples (template, app) all fit equally.
+ */
+function fitting(pool: GlyphMeta[], before: GlyphMeta | null, after: boolean, cursive: boolean): GlyphMeta[] {
+  if (pool.length < 2 || !pool.some((v) => v.cut)) return pool;
+  const out = !!before?.cut?.includes('r') && before.exit ? before.exit.y - before.baseline : null, size = XH * MM;
+  const cost = pool.map((v) => {
+    const l = !!v.cut?.includes('l'), r = !!v.cut?.includes('r');
+    const left = out !== null ? (l && v.entry ? Math.min(1, (1.5 * Math.abs(v.entry.y - v.baseline - out)) / size) : 1) : l ? 0.7 : 0;
+    return left + (after ? (cursive && !r ? 0.5 : 0) : r ? 0.7 : 0);
+  }), best = Math.min(...cost);
+  return pool.filter((_, i) => cost[i] <= best + 0.15);
+}
+
 /** Band centres of GlyphMeta.prof, relative to the baseline in glyph px (see segmentation/analyze profiles). */
 export const BAND = (XH * MM) * 0.35;
 export const BANDS = Array.from({ length: 10 }, (_, i) => -2.6 * XH * MM + (i + 0.5) * BAND);
@@ -179,6 +194,18 @@ function opticalShift(pg: GlyphMeta, pm: Mat, g: GlyphMeta, m: Mat): number | nu
       const L = g.prof!.l[j];
       if (L !== null) need = Math.max(need, pr - (m[0] * L + m[2] * (g.baseline + BANDS[j]) + m[4]));
     }
+  });
+  return need === -Infinity ? null : need;
+}
+
+/** Smallest x shift that keeps two joined small letters apart above or below the stroke that joins them at height y (glyph px from the baseline). */
+function bodyShift(pg: GlyphMeta, pm: Mat, g: GlyphMeta, m: Mat, y: number): number | null {
+  const size = XH * MM;
+  let need = -Infinity;
+  BANDS.forEach((b, i) => {
+    const R = pg.prof?.r[i], L = g.prof?.l[i];
+    if (R == null || L == null || b < -1.1 * size || b > 0.1 * size || Math.abs(b - y) < 0.3 * size) return;
+    need = Math.max(need, pm[0] * R + pm[2] * (pg.baseline + b) + pm[4] - (m[0] * L + m[2] * (g.baseline + b) + m[4]));
   });
   return need === -Infinity ? null : need;
 }
@@ -218,10 +245,10 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
   const lastUsed = new Map<string, string>();
   const missingSet = new Set<string>();
 
-  const pick = (key: string): GlyphMeta => {
+  const pick = (key: string, before: GlyphMeta | null, after: boolean): GlyphMeta => {
     const all = lib.get(key)!;
     const prev = lastUsed.get(key);
-    const pool = all.length > 1 ? all.filter((v) => v.src !== prev) : all; // never the same sample twice in a row
+    const pool = fitting(all.length > 1 ? all.filter((v) => v.src !== prev) : all, before, after, !!s.cursive); // never the same sample twice in a row
     const g = pool[Math.floor(rand() * pool.length)];
     lastUsed.set(key, g.src);
     return g;
@@ -233,7 +260,8 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
     let cursor = 0, walk = gauss() * 0.04 * xh * sig;
     let prev: { g: GlyphMeta; m: Mat; right: number; inkR: number; last: string } | null = null;
 
-    for (const key of segment(word, lib, splitRand)) {
+    const keys = [...segment(word, lib, splitRand)];
+    for (const [at, key] of keys.entries()) {
       if (!lib.has(key)) {
         const w = 0.7 * xh;
         missing.push({ ch: key, x: cursor + (prev ? 0.15 * xh : 0), y: -1.1 * xh, w, h: 1.4 * xh });
@@ -242,7 +270,9 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
         prev = null;
         continue;
       }
-      const g = pick(key);
+      const first = [...key][0], next = keys[at + 1] ?? '';
+      const letters = !!prev && isLetter(prev.last) && isLetter(first);
+      const g = pick(key, letters ? prev!.g : null, isLetter([...next][0] ?? '') && lib.has(next));
       const k = s0 * (g.scale ?? 1) * wordSize * (1 + gauss() * 0.025 * sig);
       const sl = wordSlant + gauss() * 0.02 * sig;
       const rot = gauss() * 0.012 * sig;
@@ -255,27 +285,33 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
       const xs = [[0, 0], [g.w, 0], [0, g.h], [g.w, g.h]].map(([x, y]) => tf(base, x, y)[0]);
       const left = Math.min(...xs), right = Math.max(...xs);
 
-      const first = [...key][0];
-      const letters = !!prev && isLetter(prev.last) && isLetter(first);
       // Joined-up writing: join where the ink meets the baseline zone; detected stroke ends often sit inside the letter.
-      const exitA = prev && (s.cursive ? inkAnchor(prev.g, 'r') ?? prev.g.exit : prev.g.exit);
-      const entryA = s.cursive ? inkAnchor(g, 'l') ?? g.entry : g.entry;
+      // Letters cut out of joined words (src/scan/) know the exact place: both ends known = the same stroke again, no guessing.
+      const outOf = !!prev?.g.cut?.includes('r'), into = !!g.cut?.includes('l'), exact = outOf && into;
+      const exitA = prev && (s.cursive && !outOf ? inkAnchor(prev.g, 'r') ?? prev.g.exit : prev.g.exit);
+      const entryA = s.cursive && !into ? inkAnchor(g, 'l') ?? g.entry : g.entry;
       // A stroke end found down in a descender (f, g, j) or up at an ascender would give a long slanted bridge, not a join.
       const near = (an: Anchor, gl: GlyphMeta) => an.y - gl.baseline < 0.35 * XH * MM && gl.baseline - an.y < 1.3 * XH * MM;
       const join = !!(letters && exitA && entryA && near(exitA, prev!.g) && near(entryA, g)
-        && (s.cursive || rand() < Math.min(1, pConnect(prev!.last, first) * (1 + 0.25 * h))));
-      let tx: number;
+        && (s.cursive || exact || rand() < Math.min(1, pConnect(prev!.last, first) * (1 + 0.25 * h))));
+      let tx: number, overlap = false;
       if (join) {
         const ex = tf(prev!.m, exitA!.x, exitA!.y);
         const en = tf(base, entryA!.x, entryA!.y);
         // Joined-up letters bring their own lead-in and lead-out strokes: a longer bridge would read as a hyphen.
-        const gap = s.cursive ? 0.03 * xh + 0.15 * Math.abs(en[1] + walk - ex[1])
+        const down = en[1] + walk - ex[1], rise = exact ? -(exitA!.dy + entryA!.dy) / (Math.abs(exitA!.dx + entryA!.dx) || 1) : 0;
+        // The same rising stroke, cut once further down and once further up: lay one over the other (down) or bridge what is missing (up).
+        overlap = exact && down > 0.08 * xh && rise > 0.35;
+        const gap = exact ? (rise > 0.35 ? Math.max(-0.5 * xh, Math.min(0.6 * xh, -down / Math.min(rise, 3))) : 0.02 * xh + 0.45 * Math.abs(down)) : s.cursive ? 0.03 * xh + 0.15 * Math.abs(en[1] + walk - ex[1])
           : Math.max(0.05 * xh, (0.18 - 0.05 * h) * xh * (1 + gauss() * 0.2 * sig)) + 0.25 * Math.abs(en[1] + walk - ex[1]);
         // Overlap limit from the ink, not the bitmap: word parts sit in wide boxes with empty space on the right.
-        tx = Math.max(ex[0] + gap - en[0], prev!.inkR - 0.35 * xh - inkX(g, base)[0]);
+        tx = Math.max(ex[0] + gap - en[0], exact ? -Infinity : prev!.inkR - 0.35 * xh - inkX(g, base)[0]);
         // Joined-up: the letters touch at the join, but a loop must not run over the previous letter's ink.
-        const tuck = s.cursive ? opticalShift(prev!.g, prev!.m, g, base) : null;
-        if (tuck !== null) tx = Math.max(tx, tuck - 0.1 * xh);
+        const tuck = s.cursive || exact ? opticalShift(prev!.g, prev!.m, g, base) : null;
+        if (tuck !== null) tx = Math.max(tx, tuck - (exact ? 0.3 : 0.1) * xh);
+        // One sample was cut right after the letter, the other right before it: then most of the stroke between them is missing and has to be drawn.
+        const body = outOf || into ? bodyShift(prev!.g, prev!.m, g, base, exitA!.y - prev!.g.baseline) : null;
+        if (body !== null && body + 0.2 * xh > tx) { tx = body + 0.2 * xh; if (en[0] + tx > ex[0]) overlap = false; }
       } else {
         // full stops and commas hug the word; a colon keeps a little air (its dots would touch the letter before it)
         const pf = /^[:;]/.test(first) ? 1.5 : /\p{L}|\p{N}/u.test(first) ? 1 : 0.6;
@@ -289,7 +325,7 @@ export function layout(text: string, library: Library, s: Settings): { pages: Pa
         if (clear) tx = Math.max(tx, prev!.inkR + clear * xh - inkX(g, base)[0]);
       }
       const m: Mat = [a, b, c, d, base[4] + tx, base[5] + walk];
-      items.push({ g, m, join, from: join ? exitA! : undefined, to: join ? entryA! : undefined });
+      items.push({ g, m, join, from: join && !overlap ? exitA! : undefined, to: join && !overlap ? entryA! : undefined });
       cursor = Math.max(cursor, right + tx); // a letter tucked under the previous one must not shrink the word
       prev = { g, m, right: cursor, inkR: inkX(g, m)[1], last: [...key].at(-1)! };
     }

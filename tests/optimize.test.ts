@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { optimize, pairGap } from '../src/glyphstore/optimize';
 import { penWidth } from '../src/glyphstore/pen';
+import { components } from '../src/segmentation/analyze';
+import { stamp } from '../src/scan/page';
 import type { Variant } from '../src/glyphstore/types';
 
 /** Variant with solid ink rectangles [x0, y0, x1, y1] (px), baseline at row 100. */
@@ -92,6 +94,18 @@ describe('review merge', () => {
 });
 
 describe('pen width', () => {
+  it('never grows the dot of an i into the letter below', () => {
+    const set = [...'lenoumrcstdh'].map((k) => v(k, k, [[10, 50, 18, 100], [26, 50, 34, 100]])), i = v('i', 'i1', [[10, 36, 18, 44], [10, 50, 18, 100]]);
+    const out = optimize([...set, i], 1).variants.find((x) => x.key === 'i')!;
+    expect(components(out.alpha.map((a) => (a >= 128 ? 1 : 0)), out.w, out.h).comps.length).toBe(2);
+  });
+  it('is measured right on slanted and round strokes too', () => {
+    const drawn = (pts: [number, number][], w: number) => { const g = v('l', `${w}`, []); stamp(g.alpha, g.w, g.h, { pts, w }); return penWidth(g); };
+    for (const w of [3, 4.5, 6]) for (const pts of [[[20, 20], [20, 90]], [[10, 20], [60, 90]], [[10, 40], [65, 60]], Array.from({ length: 60 }, (_, i) => [40 + 25 * Math.cos(i / 9.5), 60 + 25 * Math.sin(i / 9.5)])] as [number, number][][]) {
+      expect(drawn(pts, w) / w).toBeGreaterThan(0.85);
+      expect(drawn(pts, w) / w).toBeLessThan(1.2);
+    }
+  });
   it('evens out thick and thin strokes and sets dots to a sensible size', () => {
     // vertical bars 3, 4 and 6 px wide (a thin pen, the median and a fat one), plus a full stop written as a 14 x 10 px blob
     const bars = [3, 4, 6].map((w, i) => v('l', `l${i}`, [[10, 20, 10 + w, 100]]));

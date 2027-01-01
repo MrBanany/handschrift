@@ -12,6 +12,7 @@ import { GN_A4, gnHint, gnPaper, goodnotesFile } from './export/goodnotes';
 import { loadPdfjs, pagesOf } from './import/load';
 import { paint, setupPencil } from './import/pencil';
 import { drawGuides } from './import/guides';
+import { setupScan } from './scan/ui';
 import { drawPage, type Background, type DrawOpts } from './renderer/draw';
 import { DEFAULT_WORD_GAP, glyphAt, layout, profile, swapVariant, type Page, type Settings } from './renderer/layout';
 import { extractBox, extractPage } from './segmentation/extract';
@@ -22,7 +23,7 @@ import { TEXT_MAX, takeText } from './handover';
 import { iosSafariHint } from './install';
 import { openTour } from './tour';
 import { count, countExport } from './count';
-import { CELL, CURSIVE_KEYS, CURSIVE_PAGES, MM, PAIRS, SINGLES, SYMBOL_KEYS, SYMBOL_PAGE, TEMPLATE_PAGES, WORDS } from './template/layout';
+import { CELL, CURSIVE_KEYS, CURSIVE_PAGES, MM, PAIRS, SINGLES, SYMBOL_KEYS, SYMBOL_PAGE, TEMPLATE_PAGES, WORDS, quickBoxes } from './template/layout';
 
 const FORMATS: Record<string, { w: number; h: number }> = { a4: { w: 210, h: 297 }, a4q: { w: 297, h: 210 }, a5: { w: 148, h: 210 } };
 const pageSize = () => FORMATS[$<HTMLInputElement>('page').value] ?? FORMATS.a4;
@@ -616,6 +617,22 @@ $<HTMLInputElement>('file').onchange = async (ev) => {
 };
 setupPencil((pages) => importInto([['In der App ausgefüllt', () => pages]], true),
   async () => new Set((await loadSet($<HTMLInputElement>('setName').value.trim() || DEFAULT_SET)).map((v) => v.key)), toast);
+
+setupScan({
+  name: () => $<HTMLInputElement>('setName').value.trim() || DEFAULT_SET,
+  load: loadSet,
+  refuse: (name) => (isSample(name) ? `Bitte oben einen anderen Namen als „${name}“ wählen – so heißt eine Muster-Handschrift.` : null),
+  save: async (name, vs) => {
+    await saveMany(name, vs);
+    sets = await listSets();
+    await useSet(name);
+    const left = quickBoxes(new Set(raw.map((v) => v.key))).length;
+    toast(`${vs.length} Proben zu „${name}“ übernommen.${left ? ` Jetzt noch ${left === 1 ? 'das fehlende Zeichen' : `die ${left} fehlenden Zeichen`} schreiben.` : ''}`);
+    if (left) $('pencilOpen').click(); else openSetup(); // the pad asks for the missing ones only
+  },
+  frame: (v) => frame(v),
+  toast,
+});
 
 /** Ruling preset (index into rules()) the learned line spacing matches: within 0.35 mm, the notes were written on it. */
 const ruleOf = (lineH: number) => rules().findIndex((v) => Math.abs(v - lineH) <= 0.35);

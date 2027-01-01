@@ -169,6 +169,22 @@ details > * + * { margin-top: 10px; }
 #toast:empty { display: none; }
 .hint { margin: -6px 0 0; }
 
+/* letters from notes: src/scan/ui.ts */
+#scan .sheet { padding-bottom: 0; }
+#scan button:disabled { opacity: .45; cursor: default; }
+.scan .sheet-head { grid-template-columns: 1fr auto; }
+.scan .sheet-head strong { text-align: left; font-size: 18px; }
+.scan p { margin: 0; }
+#scanSteps, #scanResult { display: flex; flex-direction: column; gap: 14px; }
+#scanSteps { padding-bottom: 16px; }
+#scanSteps[hidden], #scanResult[hidden] { display: none; }
+.scan .steps li > * + * { margin-top: 8px; }
+.scan .steps .row { margin-top: 8px; }
+.scan textarea { min-height: 120px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; margin-top: 8px; }
+#scanNotes { display: flex; flex-direction: column; gap: 8px; }
+#scanNotes:empty, #scanFiles:empty { display: none; }
+.scan-foot { position: sticky; bottom: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px; margin: 0 -16px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--line); }
+
 /* light theme: same layout, swapped palette */
 :root[data-theme=light] {
   --bg: #f5f4f0; --surface: #ffffff; --raised: #f2f1ec; --line: #e4e2db; --text: #1b1d22; --muted: #666a73;

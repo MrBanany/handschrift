@@ -156,6 +156,7 @@ function cleanVariant(raw: unknown): Variant {
     strokeW: num(v.strokeW, 0, MAX_SIDE, `„${v.key}“ strokeW`),
   };
   if (v.connected !== undefined) { if (typeof v.connected !== 'boolean') bad('connected'); out.connected = v.connected as boolean; }
+  if (v.cut !== undefined) { if (v.cut !== 'l' && v.cut !== 'r' && v.cut !== 'lr') bad('cut'); out.cut = v.cut as Variant['cut']; }
   if (v.scale !== undefined) out.scale = num(v.scale, 0.2, 5, `„${v.key}“ scale`);
   return out;
 }

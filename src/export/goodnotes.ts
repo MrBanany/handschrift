@@ -332,8 +332,8 @@ const le = (n: number, v: number) => Array.from({ length: n }, (_, i) => (v >>> 
 const TPL_FORMAT = [...ENC.encode('vuA(v)A(S(uu))A(S(uuuu))vA(f)'), 0];
 /** TPL image of a ballpoint stroke: "vuA(v)A(S(uu))A(S(uuuu))vA(f)" – width, start point, then point pairs. */
 export function tpl(width: number, pts: Pt[]): Uint8Array {
-  const rest = pts.slice(1);
-  if (rest.length % 2) rest.push(rest[rest.length - 1]);
+  // GoodNotes reads pairs: a control point, then the end of a curve. With the middle as control every piece stays straight; a real corner there was cut off (f and t torn at their crossing)
+  const rest = pts.slice(1).flatMap(([x, y], i): Pt[] => [[(pts[i][0] + x) / 2, (pts[i][1] + y) / 2], [x, y]]);
   const quads = rest.length / 2, out = new Uint8Array(8 + TPL_FORMAT.length + 34 + 18 * quads), dv = new DataView(out.buffer);
   let at = 8 + TPL_FORMAT.length;
   const u16 = (v: number) => { dv.setUint16(at, v, true); at += 2; }, u32 = (v: number) => { dv.setUint32(at, v, true); at += 4; }, f32 = (v: number) => { dv.setFloat32(at, v, true); at += 4; };

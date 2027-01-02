@@ -84,7 +84,11 @@ export function readTpl(img: Uint8Array): { width: number; pts: [number, number]
   if (u32() !== 1) throw new Error('TPL: one start point expected');
   const pts: [number, number][] = [[f32(), f32()]], quads = u32();
   if (quads !== flags - 1) throw new Error('TPL: flags and point pairs differ');
-  for (let i = 0; i < 2 * quads; i++) pts.push([f32(), f32()]);
+  for (let i = 0; i < quads; i++) { // as GoodNotes draws it: a control point, then the end of a quadratic curve
+    const [x, y] = pts[pts.length - 1], cx = f32(), cy = f32(), ex = f32(), ey = f32();
+    if (Math.hypot(cx - (x + ex) / 2, cy - (y + ey) / 2) > 1e-3) for (let t = 0.125; t < 1; t += 0.125) pts.push([(1 - t) ** 2 * x + 2 * t * (1 - t) * cx + t * t * ex, (1 - t) ** 2 * y + 2 * t * (1 - t) * cy + t * t * ey]);
+    pts.push([ex, ey]);
+  }
   u16(); u32();
   if (at !== img.length) throw new Error(`TPL: ${img.length - at} bytes left over`);
   return { width, pts };

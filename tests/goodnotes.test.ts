@@ -280,7 +280,7 @@ describe('goodnotes export', () => {
     const strokes = gn.strokes(gn.notes[0].path);
     expect(strokes).toHaveLength(4);
     expect(new Set(strokes.map((s) => s.id)).size).toBe(4);
-    for (const s of strokes) { expect(s.tool).toBe(24); expect(s.pts.length % 2).toBe(1); } // ballpoint; a start point plus pairs
+    for (const s of strokes) expect(s.tool).toBe(24); // ballpoint
     const [glyph, a, b, c] = strokes, ends = (s: typeof a) => [s.pts[0], s.pts.at(-1)!].flat().map((x) => x / K);
     for (const [x, y] of glyph.pts) { expect(x / K).toBeGreaterThan(20); expect(x / K).toBeLessThan(21); expect(y / K).toBeGreaterThan(30.3); expect(y / K).toBeLessThan(30.7); }
     const near = (got: number[], want: number[]) => got.forEach((g, i) => expect(g).toBeCloseTo(want[i], 2));

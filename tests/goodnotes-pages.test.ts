@@ -17,7 +17,7 @@ it('writes one page exactly as before the multi-page files', async () => {
   const file = await fresh(page(30, 60), () => null as never, '#203040', new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), '#c02010', 1, 'narrow');
   const hash = createHash('sha256');
   for (const [name, data] of unzip(file)) hash.update(name).update(data); // names, their order and every byte; not the deflate stream, which depends on Node's zlib
-  expect(hash.digest('hex')).toBe('b9395fe2435d007bb3c06b4031da71750721ac03c3ff544089d8311fe81ded78'); // new since the pen strokes are as thin as in the picture
+  expect(hash.digest('hex')).toBe('1111456e9c8a19632eb53fbba4cdccf08696538293c9c8b543455d8e8227fdac'); // new since the pen strokes are as thin as in the picture
 });
 
 const big = (u: string) => BigInt('0x' + u.replace(/-/g, ''));

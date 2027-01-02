@@ -2,11 +2,12 @@ import { components } from '../segmentation/analyze';
 import { lum, type Raster } from '../segmentation/register';
 import { measureLines } from '../segmentation/style';
 import type { PenStroke } from '../import/ink';
-import type { Line } from './transcript';
+import type { Block, Line } from './transcript';
 
 /** The ink of one transcribed word, cut from the page at x, y; `nr` counts the words of the page. `mid` is the row of the middle of the small letters at column 0, `slope` its rise per column. `ink`: its pen strokes in the order they were written, if the page came with strokes. */
 export interface Word { text: string[]; page: number; line: number; nr: number; x: number; y: number; w: number; h: number; alpha: Uint8Array; mid: number; slope: number; xh: number; shear: number; ink?: PenStroke[] }
-export interface PageCut { words: Word[]; wanted: number; xh: number }
+/** cost: how badly the words fit the ink, per word (upside down it is a good deal more). */
+export interface PageCut { words: Word[]; wanted: number; xh: number; cost: number }
 
 const median = (xs: ArrayLike<number>) => { const s = Float64Array.from(xs).sort(); return s.length ? s[s.length >> 1] : NaN; };
 
@@ -15,12 +16,13 @@ export const roughWidth = (c: string) => (/[ijl.,:;!'|]/.test(c) ? 0.4 : /[frt1I
 
 interface Blob { size: number; x0: number; x1: number; y0: number; y1: number }
 interface Group { a: number; b: number; ids: number[] }
-interface Band { mid: number; slope: number; xh: number; ids: number[]; groups: Group[]; ink: number }
+/** col: the column of the page it lies in, from and to px. */
+interface Band { mid: number; slope: number; xh: number; ids: number[]; groups: Group[]; ink: number; col: [number, number] }
 
 /** Ink = clearly different from the paper (its most common brightness), long straight rules and frames taken out. */
 function inkOf(img: Raster, maxRun: number) {
   const { width: W, height: H, data } = img, N = W * H, dark = new Uint8Array(N), hist = new Uint32Array(256);
-  for (let i = 0; i < N; i++) hist[dark[i] = lum(data, i * 4)]++;
+  for (let i = 0; i < N; i++) { dark[i] = Math.round(lum(data, i * 4)); hist[dark[i]]++; } // lum is no whole number, and hist[254.99] counts nothing
   let paper = 0;
   for (let v = 1; v < 256; v++) if (hist[v] > hist[paper]) paper = v;
   const ink = new Uint8Array(N);
@@ -29,7 +31,7 @@ function inkOf(img: Raster, maxRun: number) {
     if (x < W && ink[y * W + x]) run++;
     else { if (run > maxRun) ink.fill(0, y * W + x - run, y * W + x); run = 0; }
   }
-  return { dark, ink };
+  return { dark, ink, paper };
 }
 
 /** Draws a round pen line into an 8-bit picture (soft edge); `hit` gets every pixel the line covers at least half. */
@@ -62,10 +64,10 @@ function swings({ pts, w }: PenStroke): [number, number, number][] {
  * Height of the small letters, the rows they fill, and how far apart the lines are, from the movement of the pen: most ups and downs of a pen are
  * exactly as tall as a small letter, in any handwriting and however much loops and tails of two lines get in each other's way.
  */
-function measureStrokes(strokes: PenStroke[], W: number, H: number) {
+function measureStrokes(strokes: PenStroke[], W: number, H: number, usual = 0) {
   const all = strokes.flatMap(swings), pen = median(strokes.map((s) => s.w)), n = 140, seen = new Float64Array(n);
   for (const [, a, b] of all) if (b > a) for (let i = 0; i < n; i++) { const e = (1 + 0.03 * i - Math.log(b - a)) / 0.13; if (Math.abs(e) < 3) seen[i] += Math.exp((-e * e) / 2); }
-  const tall = Math.exp(1 + 0.03 * seen.indexOf(Math.max(...seen))), zone = new Uint8Array(W * H), rows = new Float64Array(H);
+  const tall = usual ? usual - pen : Math.exp(1 + 0.03 * seen.indexOf(Math.max(...seen))), zone = new Uint8Array(W * H), rows = new Float64Array(H);
   const small = all.filter(([, a, b]) => Math.abs((b - a) / tall - 1) < 0.25);
   // a heading is written larger: tall strokes with no small ones beside them are its small letters
   const large = all.filter(([x, a, b]) => b - a >= 1.25 * tall && b - a < 2.4 * tall && small.reduce((n, [u, c, d]) => n + (Math.abs(u - x) < 12 * tall && Math.abs(c + d - a - b) < 2 * tall ? 1 : 0), 0) < 3);
@@ -91,27 +93,34 @@ function inkFrom(strokes: PenStroke[], W: number, H: number) {
   return { dark, labels, blobs };
 }
 
-/** Where the lines run: the rows in which the small letters pile up, each with its own slight slope. Finds too many rather than too few. */
-function findBands(ink: Uint8Array, W: number, H: number, blobs: Blob[], xh: number, pitch: number): Band[] {
-  // turn of the whole page: the angle at which the rows are the most uneven
-  const px: number[] = [];
-  for (let i = 0; i < ink.length; i += 7) if (ink[i]) px.push(i);
+/** Rise per column of the lines: the angle at which the rows of these pixels are the most uneven. */
+function turnOf(px: number[], W: number, H: number, most: number, step: number) {
+  const pad = Math.ceil(most * W) + 2;
   let turn = 0, best = -1;
-  for (let t = -0.04; t <= 0.0401; t += 0.004) {
-    const rows = new Float64Array(H + 400);
-    for (const i of px) rows[Math.round(((i / W) | 0) - t * ((i % W) - W / 2)) + 200]++;
+  for (let t = -most; t <= most + 0.0001; t += step) {
+    const rows = new Float64Array(H + 2 * pad);
+    for (const i of px) rows[Math.round(((i / W) | 0) - t * ((i % W) - W / 2)) + pad]++;
     let v = 0;
     for (let y = 1; y < rows.length; y++) v += (rows[y] + rows[y - 1]) ** 2;
     if (v > best * 1.01) { best = v; turn = t; }
   }
+  return turn;
+}
+
+/** Where the lines run: the rows in which the small letters pile up, each with its own slight slope. Finds too many rather than too few. */
+function findBands(ink: Uint8Array, W: number, H: number, blobs: Blob[], xh: number, pitch: number, col: [number, number]): Band[] {
+  // turn of the whole page: the angle at which the rows are the most uneven
+  const px: number[] = [];
+  for (let i = 0; i < ink.length; i += 7) if (ink[i] && i % W >= col[0] && i % W < col[1]) px.push(i);
+  const turn = turnOf(px, W, H, 0.04, 0.004);
   const rows = new Float64Array(H), r = Math.round(xh / 2);
   for (const i of px) { const y = Math.round(((i / W) | 0) - turn * ((i % W) - W / 2)); if (y >= 0 && y < H) rows[y]++; }
   const sum = rows.map((_, y) => { let s = 0; for (let k = Math.max(0, y - r); k <= Math.min(H - 1, y + r); k++) s += rows[k]; return s; });
   const order = [...sum.keys()].filter((y) => sum[y] > (0.25 * xh * xh) / 7).sort((a, b) => sum[b] - sum[a]), peaks: number[] = [];
   for (const y of order) if (peaks.every((p) => Math.abs(p - y) > Math.max(1.5 * xh, 0.6 * pitch))) peaks.push(y);
-  const bands: Band[] = peaks.sort((a, b) => a - b).map((y) => ({ mid: y - (turn * W) / 2, slope: turn, xh, ids: [], groups: [], ink: 0 }));
+  const bands: Band[] = peaks.sort((a, b) => a - b).map((y) => ({ mid: y - (turn * W) / 2, slope: turn, xh, ids: [], groups: [], ink: 0, col }));
   if (!bands.length) return [];
-  const big = blobs.map((_, i) => i).filter((i) => { const b = blobs[i]; return b.y1 - b.y0 + 1 >= 0.5 * xh && !drawing(b, xh); });
+  const big = blobs.map((_, i) => i).filter((i) => { const b = blobs[i], x = (b.x0 + b.x1) / 2; return x >= col[0] && x < col[1] && b.y1 - b.y0 + 1 >= 0.5 * xh && !drawing(b, xh); });
   for (let round = 0; round < 3; round++) {
     for (const b of bands) b.ids = [];
     for (const i of big) near(bands, blobs[i]).ids.push(i);
@@ -128,7 +137,7 @@ function findBands(ink: Uint8Array, W: number, H: number, blobs: Blob[], xh: num
   return bands;
 }
 const drawing = (b: Blob, xh: number) => b.y1 - b.y0 + 1 > 6.5 * xh || (b.x1 - b.x0 + 1 > 9 * xh && b.y1 - b.y0 + 1 > 4.5 * xh);
-const away = (l: Band, x: number, y: number) => Math.abs(l.mid + l.slope * x - y);
+const away = (l: Band, x: number, y: number) => (x < l.col[0] || x >= l.col[1] ? Infinity : Math.abs(l.mid + l.slope * x - y));
 const near = (bands: Band[], b: Blob) => bands.reduce((m, l) => (away(l, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) < away(m, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) ? l : m));
 
 /** Blobs of a line left to right; what overlaps in the zone of the small letters is one group (a letter, or a joined-up word). */
@@ -198,11 +207,11 @@ function readBand(band: Band, text: (string | null)[], wide: number[], i: number
  * Lays the transcribed words over the lines on the page. Line breaks of the transcript are a strong hint, not a must: an AI sometimes joins two
  * lines or leaves one out, and there are drawings between the lines that nobody transcribed.
  */
-function assign(bands: Band[], lines: Line[], f: number, keep = 40) {
+function assign(bands: Band[], lines: Line[], f: number, rows: number, keep = 40) {
   const text = lines.flat(), starts = new Set([0]);
   lines.reduce((n, l) => { starts.add(n + l.length); return n + l.length; }, 0);
   const wide = text.map((w) => (w === null ? 3 : [...w].reduce((s, c) => s + roughWidth(c) + 0.12, -0.12)));
-  const T = text.length, brk = (p: number) => (starts.has(p) ? 0 : 2), inkRef = median(bands.map((b) => b.ink));
+  const T = text.length, brk = (p: number) => (starts.has(p) ? 0 : rows), inkRef = median(bands.map((b) => b.ink));
   let E = new Float64Array(T + 1).fill(1e9);
   E[0] = 0;
   const back: { from: Int32Array; ranges: Map<number, [number, number][]> }[] = [], skipWords = (e: Float64Array, src: Int32Array) => { for (let i = 0; i < T; i++) { const c = e[i] + (text[i] === null ? 0.1 : 2.2); if (c < e[i + 1]) { e[i + 1] = c; src[i + 1] = -1; } } };
@@ -279,19 +288,29 @@ function sortMarks(strokes: PenStroke[], blobs: Blob[], idsOf: Map<number, Set<n
   for (const [id, to] of moves) { if (home[id] >= 0) idsOf.get(home[id])!.delete(id); idsOf.get(to)!.add(id); }
 }
 
-function measurePixels(img: Raster, pxPerMm: number) {
-  const measured = measureLines(img, pxPerMm), xh = measured.length ? median(measured.map((l) => l.xh)) * pxPerMm : 2.6 * pxPerMm;
+function measurePixels(img: Raster, pxPerMm: number, usual = 0) {
+  const measured = measureLines(img, pxPerMm), xh = usual || (measured.length ? median(measured.map((l) => l.xh)) : 2.6) * pxPerMm;
   const steps = measured.slice(1).map((l, i) => (l.baseline - measured[i].baseline) * pxPerMm), pitch = steps.length > 1 ? Math.min(6 * xh, median(steps)) : 0;
   const { dark, ink } = inkOf(img, 3.2 * xh), { labels, comps: blobs } = components(ink, img.width, img.height);
   return { dark, zone: ink, labels, blobs, xh, pitch };
 }
 
-/** Finds every transcribed word on the page. Words whose ink does not fit the text are left out. `strokes`: the pen strokes of the page if it has them, the picture is not looked at then. */
-export function cutPage(img: { width: number; height: number; data?: Uint8ClampedArray }, pxPerMm: number, lines: Line[], page = 1, strokes?: PenStroke[]): PageCut {
+/** Where the page falls into columns: the middles of the widest gaps that no writing crosses. */
+function gapsIn(blobs: Blob[], W: number, xh: number, n: number): number[] {
+  const full = new Uint8Array(W), gaps: [number, number][] = [];
+  for (const b of blobs) if (b.y1 - b.y0 + 1 >= 0.5 * xh && !drawing(b, xh)) full.fill(1, b.x0, b.x1 + 1);
+  for (let x = full.indexOf(1), from = -1; x >= 0 && x < W; x++) if (full[x]) { if (from >= 0) gaps.push([from, x]); from = -1; } else if (from < 0) from = x;
+  return gaps.filter(([a, b]) => b - a > 1.2 * xh).sort((p, q) => q[1] - q[0] - p[1] + p[0]).slice(0, n).map(([a, b]) => (a + b) / 2).sort((a, b) => a - b);
+}
+
+/** Finds every transcribed word on the page. Words whose ink does not fit the text are left out. `strokes`: the pen strokes of the page if it has them, the picture is not looked at then. `columns`: the words run down one column after the other. `rows`: what a line costs that ends elsewhere than in the transcript. */
+export function cutPage(img: { width: number; height: number; data?: Uint8ClampedArray }, pxPerMm: number, lines: Line[], page = 1, strokes?: PenStroke[], usual = 0, columns = 1, rows = 2): PageCut {
   const { width: W, height: H } = img, wanted = lines.flat().filter(Boolean).length;
-  const none = { words: [], wanted, xh: 0 }, drawn = strokes ? { ...measureStrokes(strokes, W, H), ...inkFrom(strokes, W, H) } : measurePixels(img as Raster, pxPerMm);
+  const none = { words: [], wanted, xh: 0, cost: Infinity }, drawn = strokes ? { ...measureStrokes(strokes, W, H, usual), ...inkFrom(strokes, W, H) } : measurePixels(img as Raster, pxPerMm, usual);
   const { dark, zone: ink, labels, blobs, xh, pitch } = drawn;
-  const bands = findBands(ink, W, H, blobs, xh, pitch);
+  const cuts = [0, ...(columns > 1 ? gapsIn(blobs, W, xh, columns - 1) : []), W];
+  if (cuts.length <= columns) return none;
+  const bands = cuts.slice(1).flatMap((to, i) => findBands(ink, W, H, blobs, xh, pitch, [cuts[i], to]));
   if (!bands.length || !wanted) return none;
 
   // marks smaller than a letter (dots, commas, accents) belong to the line of the nearest letter
@@ -309,11 +328,11 @@ export function cutPage(img: { width: number; height: number; data?: Uint8Clampe
   if (!live.length) return none;
 
   // the writer's width: try a few, then take what the placed words really measure
-  let run = [0.75, 1, 1.3].map((f) => ({ f, ...assign(live, lines, f, 15) })).reduce((a, b) => (b.cost < a.cost ? b : a));
+  let run = [0.75, 1, 1.3].map((f) => ({ f, ...assign(live, lines, f, rows, 15) })).reduce((a, b) => (b.cost < a.cost ? b : a));
   for (let round = 0; round < 2; round++) {
     const ratio = run.placed.filter((p) => run.wide[p.word] > 2.5).map((p) => { const b = live[p.band]; return (b.groups[p.range[1] - 1]?.b - b.groups[p.range[0]]?.a) / (run.wide[p.word] * b.xh); }).filter((r) => r > 0);
     const f = ratio.length > 5 ? Math.max(0.4, Math.min(2.2, median(ratio))) : run.f;
-    const again = { f, ...assign(live, lines, f) };
+    const again = { f, ...assign(live, lines, f, rows) };
     if (again.cost <= run.cost || round === 0) run = again;
   }
 
@@ -354,7 +373,125 @@ export function cutPage(img: { width: number; height: number; data?: Uint8Clampe
     }
     out.push(place);
   }
-  return { words: out, wanted, xh };
+  return { words: out, wanted, xh, cost: run.cost / wanted };
+}
+
+/** The picture turned about its middle until lines that rise by `turn` are level. */
+function level(img: Raster, turn: number, paper: number) {
+  const { width: W, height: H, data } = img, out = new Uint8ClampedArray(W * H * 4).fill(255), l = Math.hypot(1, turn), c = 1 / l, s = turn / l;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = W / 2 + c * (x - W / 2) - s * (y - H / 2), v = H / 2 + s * (x - W / 2) + c * (y - H / 2), a = Math.floor(u), b = Math.floor(v), o = (y * W + x) * 4;
+    for (let k = 0; k < 3; k++) {
+      if (a < 0 || b < 0 || a >= W - 1 || b >= H - 1) { out[o + k] = paper; continue; }
+      const p = (b * W + a) * 4 + k, f = u - a, g = v - b;
+      out[o + k] = (1 - g) * ((1 - f) * data[p] + f * data[p + 4]) + g * ((1 - f) * data[p + W * 4] + f * data[p + W * 4 + 4]);
+    }
+  }
+  return { width: W, height: H, data: out };
+}
+
+/** Boxes for the columns of a table the AI sent without places, and for the lines above and below it: null if the page does not fall into that many columns. */
+function tableBoxes(all: Block[], lines: Line[], blobs: Blob[], W: number, H: number, xh: number): Block[] | null {
+  const first = all.findIndex((b) => b.col), n = all[first].col![1], rest = all[first + n], big = blobs.filter((b) => b.y1 - b.y0 + 1 >= 0.5 * xh && !drawing(b, xh));
+  const rows = new Uint8Array(H), runs: [number, number][] = [];
+  for (const b of big) rows.fill(1, b.y0, b.y1 + 1);
+  for (let y = 0, from = -1; y <= H; y++) if (rows[y]) { if (from < 0) from = y; } else if (from >= 0) { runs.push([from, y]); from = -1; }
+  const above = all[first].from, below = rest ? lines.length - rest.from : 0;
+  if (runs.length <= above + below) return null;
+  const top = above ? runs[above][0] - 2 : 0, bottom = below ? runs[runs.length - below - 1][1] + 2 : H, cuts = gapsIn(big.filter((b) => b.y0 >= top && b.y1 <= bottom), W, xh, n - 1);
+  if (cuts.length < n - 1) return null;
+  const x = [0, ...cuts, W].map((v) => v / W);
+  return all.map((b, k) => ({ ...b, box: k < first ? [0, 0, 1, top / H] : b.col ? [x[b.col[0]], top / H, x[b.col[0] + 1], bottom / H] : [0, bottom / H, 1, 1] }));
+}
+
+/**
+ * A page that is not simply written line below line: every block is looked for on its own, in the part of the page the AI named. It only names it roughly, and
+ * on a photo the app has cut off the table since, so the part is widened in steps until the words fit the ink. What fits nowhere is looked for once more in
+ * the ink that is left: the AI may have joined two blocks, forgotten the line before one or named a wrong place.
+ */
+export function cutBlocks(img: Parameters<typeof cutPage>[0], pxPerMm: number, lines: Line[], blocks: Block[], page = 1, strokes?: PenStroke[]): PageCut {
+  const { width: W, height: H } = img, whole: Block['box'] = [0, 0, 1, 1];
+  let all = blocks[0].from ? [{ from: 0, box: whole } as Block, ...blocks] : blocks;
+  const inside = (ink: PenStroke[], [l, t, r, b]: number[]) => ink.filter(({ pts }) => { const [x, y] = pts[pts.length >> 1]; return x >= l && y >= t && x < r && y < b; });
+  const part = ({ box: [l, t, r, b] }: Block, more: number, from = img, ink = strokes) => {
+    const x0 = Math.max(0, Math.round((l - more) * W)), y0 = Math.max(0, Math.round((t - more) * H)), w = Math.min(W, Math.round((r + more) * W)) - x0, h = Math.min(H, Math.round((b + more) * H)) - y0;
+    if (w < 8 || h < 8) return null;
+    if (ink) return { x0, y0, img: { width: w, height: h }, ink: inside(ink, [x0, y0, x0 + w, y0 + h]).map((s) => ({ ...s, pts: s.pts.map(([x, y]): [number, number] => [x - x0, y - y0]) })) };
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) data.set(from.data!.subarray(((y + y0) * W + x0) * 4, ((y + y0) * W + x0 + w) * 4), y * w * 4);
+    return { x0, y0, img: { width: w, height: h, data } };
+  };
+  const size = strokes ? measureStrokes(strokes, W, H).xh : median(all.flatMap((b) => { const p = part(b, 0.02); return p ? measureLines(p.img as Raster, pxPerMm).map((l) => l.xh * pxPerMm) : []; })) || 2.6 * pxPerMm;
+  // a drawing or the frame of a table cut through at the edge of a part would pass for a letter
+  let blobs: Blob[], paper = 255;
+  if (strokes) {
+    strokes = strokes.filter(({ pts }) => { const [xs, ys] = [0, 1].map((i) => pts.map((q) => q[i])), b = { size: 0, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }; return !drawing(b, size) && !(b.x1 - b.x0 > 9 * size && b.y1 - b.y0 < 0.08 * (b.x1 - b.x0)); });
+    blobs = inkFrom(strokes, W, H).blobs;
+  } else {
+    const found = inkOf(img as Raster, 3.2 * size), { labels, comps } = components(found.ink, W, H), data = img.data!.slice();
+    paper = found.paper; blobs = comps;
+    for (let i = 0; i < labels.length; i++) if (labels[i] >= 0 && drawing(comps[labels[i]], size)) data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = paper;
+    img = { width: W, height: H, data };
+  }
+  if (all.some((b) => b.col)) { const boxes = tableBoxes(all, lines, blobs, W, H, size); if (!boxes) return { words: [], wanted: lines.flat().filter(Boolean).length, xh: size, cost: Infinity }; all = boxes; }
+
+  const attempt = (all: Block[], usual: number): PageCut => {
+    const texts = all.map((b, k) => lines.slice(b.from, all[k + 1]?.from)), cuts = all.map((b, k): PageCut => {
+      let best: PageCut | null = null;
+      const look = (p: ReturnType<typeof part>, columns = 1, turn = 0) => {
+        if (!p || (p.ink && !p.ink.length)) return;
+        const c = cutPage(p.img, pxPerMm, texts[k], page, p.ink, usual, columns, all[k].col ? 0.3 : 2), { width: w, height: h } = p.img, l = Math.hypot(1, turn);
+        if (best && c.cost >= best.cost) return;
+        const back = (q: Word) => { const u = q.x + q.w / 2 - w / 2, v = q.y + q.h / 2 - h / 2; return { x: Math.round(w / 2 + (u - turn * v) / l - q.w / 2), y: Math.round(h / 2 + (turn * u + v) / l - q.h / 2) }; };
+        best = { ...c, words: c.words.map((q) => { const at = turn ? back(q) : q; return { ...q, x: at.x + p.x0, y: at.y + p.y0 }; }) };
+      };
+      for (const more of [0.02, 0.06, 0.12, 0.2]) { look(part(b, more)); if (best && (best as PageCut).cost < 0.15) break; }
+      if (!best || (best as PageCut).cost > 0.4) { // a note written at an angle
+        const p = part(b, 0.03);
+        if (p) {
+          const { width: w, height: h } = p.img, ink = p.ink ? inkFrom(p.ink, w, h).dark.map((v) => (v > 127 ? 1 : 0)) : inkOf(p.img as Raster, 3.2 * usual).ink, px: number[] = [];
+          for (let i = 0; i < ink.length; i += 7) if (ink[i]) px.push(i);
+          const turn = turnOf(px, w, h, 0.36, 0.02), l = Math.hypot(1, turn);
+          if (Math.abs(turn) > 0.03) look(p.ink ? { ...p, ink: p.ink.map((s) => ({ ...s, pts: s.pts.map(([x, y]): [number, number] => [w / 2 + (x - w / 2 + turn * (y - h / 2)) / l, h / 2 + (y - h / 2 - turn * (x - w / 2)) / l]) })) } : { ...p, img: level(p.img as Raster, turn, paper) }, 1, turn);
+        }
+      }
+      return best ?? { words: [], wanted: 0, xh: usual, cost: 9 };
+    });
+    const lost = cuts.map((c, k) => k).filter((k) => cuts[k].cost > 0.6);
+    if (lost.length) {
+      const used = new Uint8Array(W * H);
+      cuts.forEach((c) => { if (c.cost < 0.4) for (const w of c.words) w.alpha.forEach((a, i) => { const x = w.x + (i % w.w), y = w.y + ((i / w.w) | 0); if (a && x >= 0 && y >= 0 && x < W && y < H) used[y * W + x] = 1; }); });
+      const ink = strokes?.filter(({ pts }) => { const on = pts.filter(([x, y]) => used[Math.round(y) * W + Math.round(x)]).length; return on < 0.5 * pts.length; });
+      let left = img;
+      if (!strokes) { const data = img.data!.slice(); used.forEach((u, i) => { if (u) data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = paper; }); left = { width: W, height: H, data }; }
+      for (const k of lost) for (const [box, more, columns] of [[all[k].box, 0.04, 2], [whole, 0, 1], [whole, 0, 2], [whole, 0, 3]] as [Block['box'], number, number][]) {
+        const p = part({ from: 0, box }, more, left, ink);
+        if (!p || (p.ink && !p.ink.length) || (columns > 1 && texts[k].length < columns)) continue;
+        const c = cutPage(p.img, pxPerMm, texts[k], page, p.ink, usual, columns, all[k].col ? 0.3 : 2);
+        if (c.cost < 0.8 * cuts[k].cost) cuts[k] = { ...c, words: c.words.map((w) => ({ ...w, x: w.x + p.x0, y: w.y + p.y0 })) };
+      }
+    }
+    const out: Word[] = [];
+    let cost = 0, wanted = 0, before = 0;
+    cuts.forEach((c, k) => {
+      const n = texts[k].flat().filter(Boolean).length;
+      for (const w of c.words) out.push({ ...w, line: k * 1000 + w.line, nr: before + w.nr });
+      wanted += n; before += texts[k].flat().length; cost += n * Math.min(9, c.cost);
+    });
+    return { words: out, wanted, xh: usual, cost: wanted ? cost / wanted : Infinity };
+  };
+  let best = attempt(all, size);
+  // the height of the small letters is a guess, and with many digits or few words often a wrong one
+  for (const k of [1.25, 0.8, 1.6, 2.1, 2.7]) if (best.cost > (k > 1.25 ? 0.9 : 0.3) && (k <= 1.25 || k * size < 4 * pxPerMm)) { const c = attempt(all, k * size); if (c.cost < 0.9 * best.cost) best = c; }
+  // left and top mixed up, as Gemini is used to
+  if (best.cost > 0.5 && !all.some((b) => b.col)) { const c = attempt(all.map((b) => ({ ...b, box: [b.box[1], b.box[0], b.box[3], b.box[2]] })), best.xh); if (c.cost < 0.8 * best.cost) best = c; }
+  // blocks side by side are the columns of a table, and where those are the page shows better than the AI said
+  const row = all.map((b) => b.box).sort((p, q) => p[0] - q[0]);
+  if (best.cost > 0.3 && all.length > 1 && !all.some((b) => b.col) && row.every((b, i) => !i || (b[0] > row[i - 1][2] - 0.05 && Math.min(b[3], row[i - 1][3]) - Math.max(b[1], row[i - 1][1]) > 0.5 * Math.min(b[3] - b[1], row[i - 1][3] - row[i - 1][1])))) {
+    const boxes = tableBoxes(all.map((b) => ({ ...b, col: [row.indexOf(b.box), all.length] })), lines, blobs, W, H, size);
+    for (const xh of boxes ? new Set([best.xh, size, 1.25 * size]) : []) { const c = attempt(boxes!, xh); if (c.cost < 0.9 * best.cost) best = c; }
+  }
+  return best;
 }
 
 /** Height of the small letters in this line: a heading is often written larger. Within 20 % it is the page's own size. */

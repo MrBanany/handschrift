@@ -3,7 +3,9 @@ import { SCAN_PROMPT } from './prompt';
 /** One handwritten line: its words in order, null = ink that is there but must not be used (unreadable, crossed out, drawn). */
 export type Line = (string | null)[];
 /** What the AI read: page number -> its lines, and whether the closing ENDE came along (without it the answer was cut off). */
-export interface Transcript { pages: Map<number, Line[]>; complete: boolean }
+export interface Transcript { pages: Map<number, Line[]>; complete: boolean; /** Pages that are not simply written line below line. */ blocks?: Map<number, Block[]> }
+/** Lines that stand below each other, a column of a table, a note on the margin: from which line of its page on, and roughly where (left, top, right, bottom as parts of the page). */
+export interface Block { from: number; box: [number, number, number, number]; /** Column of a table the AI sent without places: which one, of how many. */ col?: [number, number] }
 
 /** Longest answer taken: about 40 written pages. */
 export const SCAN_MAX = 200_000;
@@ -14,6 +16,35 @@ const BAR = /^[\s>*•+-]*(\|?)\s*(?:zeile|line)?\s*(\d{1,3})\s*[.:)]?\s*\|\s?(.
 const COLON = /^\s*[([]?(?:zeile|line)?\s*(\d{1,3})(?:\s*[:)\]]\s*|\s*[.–-]?(?:\s+|$))(.*)$/i; // "12: Text", "12. Text", "12 Text": only if the numbers really count the lines
 const END = /^[^\p{L}\d|]*(?:ende|end)(?:\s+der\s+(?:abschrift|datei|antwort|transkription))?[^\p{L}\d]*$/iu;
 const FRAME = /^[^\p{L}\d|]*(?:hand(?:schrift|writing)(?:\s+v?\d+)?|ende\s+(?:der\s+|von\s+)?(?:seite|handschrift)(?:\s+\d+)?)[^\p{L}\d]*$/iu;
+// "BLOCK links 5, oben 12, rechts 45, unten 30": what stands between the numbers is free, other words are not
+const BLOCK = /^[^\p{L}\d|]*block(?:\s*(?:nr\.?\s*)?\d+\s*[:.)–-])?((?:[^\p{L}]|links|oben|rechts|unten|left|top|right|bottom|bis|von)+)$/iu;
+const boxOf = (l: string): Block['box'] | null => {
+  const s = BLOCK.exec(l)?.[1] ?? '', num = (v: string) => Number(v.replace(',', '.')), named = ['links|left', 'oben|top', 'rechts|right', 'unten|bottom'].map((w) => new RegExp(`(?:${w})[^\\p{L}\\d]*(\\d+(?:[.,]\\d+)?)`, 'iu').exec(s)?.[1]);
+  const n = named.every(Boolean) ? named.map((v) => num(v!)) : s.match(/\d+(?:[.,]\d+)?/g)?.slice(-4).map(num);
+  if (n?.length !== 4) return null;
+  const whole = Math.max(...n) > 100 ? 1000 : 100, [a, b, c, d] = n.map((v) => Math.min(1, v / whole)); // Gemini likes to count to 1000
+  return c > a && d > b ? [a, b, c, d] : null;
+};
+const COLUMN = /^BLOCK SPALTE (\d+) VON (\d+)$/, RULE = /^[\s>]*\|?(?:\s*:?-{2,}:?\s*\|)+(?:\s*:?-{2,}:?)?\s*$/;
+/** Tables in Markdown, or lines with " | " between the cells, rewritten as one block per column: that is how page.ts looks for them. */
+function columns(text: string): string {
+  const all = text.split('\n'), out: string[] = [], cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim());
+  for (let i = 0; i < all.length;) {
+    const ruled = RULE.test(all[i + 1] ?? '') && all[i].includes('|'), row = (l = '') => (ruled ? l.includes('|') && !HEAD.test(l) : /^\s*\d{1,3}\s*\|.*\S \| /.test(l) && cells(l).length === cells(all[i]).length);
+    let k = i;
+    while (k < all.length && row(all[k])) k++;
+    let rows = all.slice(i, k).filter((l) => !RULE.test(l)).map(cells);
+    const body = ruled ? rows.slice(1) : rows, step = Number(body[0]?.[0]), numbered = body.length > 0 && body.every((c, j) => /^\d{1,3}$/.test(c[0]) && Number(c[0]) === step + j) && (!ruled || step === 1 || Number(rows[0][0]) === step - 1);
+    if (numbered) rows = rows.map((c) => c.slice(1));
+    const n = Math.max(0, ...rows.map((c) => c.length));
+    if (rows.length < 2 || n < 2) { out.push(all[i++]); continue; }
+    const bars = numbered || all.some((l, j) => (j < i || j >= k) && BAR.test(l));
+    for (let c = 0; c < n; c++) { out.push(`BLOCK SPALTE ${c + 1} VON ${n}`); rows.map((r) => r[c]).filter(Boolean).forEach((t, j) => out.push(bars ? `${j + 1}| ${t}` : t)); }
+    out.push('BLOCK SPALTE 0 VON 0'); // what follows stands below the table
+    i = k;
+  }
+  return out.join('\n');
+}
 const FENCE = /^[\s>]*(?:`{3,}|~{3,})(.*)$/;
 const SAYS_NO = /\b(?:ich|i)\b.*\b(?:nicht|keine?n?|can'?t|cannot|unable|don't)\b|\bleider\b|tut mir leid|\bsorry\b/i;
 const TALK = /^(?:klar|gerne|natürlich|hier (?:ist|kommt) (?:die|deine))\b.*[:!.]$|\b(?:möchtest du|soll ich|sag (?:mir )?bescheid|lass (?:es )?mich wissen|would you like|let me know)\b/i;
@@ -121,6 +152,8 @@ export function parseTranscript(raw: string): Transcript {
   // copied from the rendered page, all lines can end up in one
   if (count(/(?<!\S)\d{1,3} ?\|/g) > Math.max(2, 1.5 * count(/^ *\S/gm))) text = text.replace(/\s+(?=(?:seite \d+ )?\d{1,3} ?\||ENDE\W*$)/gi, '\n').replace(/^(.*seite \d+) (?=\d+ ?\|)/gim, '$1\n');
 
+  text = columns(text);
+
   const lines = text.split('\n'), odd = lines.filter((l) => FENCE.test(l)).length % 2 === 1;
   const rows: string[] = [], inside: boolean[] = [], put = (l: string, on: boolean) => { rows.push(l); inside.push(on); };
   let open = false;
@@ -135,7 +168,7 @@ export function parseTranscript(raw: string): Transcript {
     put('```', false);
     if (!code) put(rest, open);
   });
-  const isText = (l: string) => l !== '' && l !== '```' && !HEAD.test(l) && !FRAME.test(l);
+  const isText = (l: string) => l !== '' && l !== '```' && !HEAD.test(l) && !FRAME.test(l) && !BLOCK.test(l) && !COLUMN.test(l);
   const fenced = rows.some((l, i) => inside[i] && isText(l)), top = rows.findIndex((l) => HEAD.test(l) || FRAME.test(l));
   const counted = (l: string, i: number) => isText(l) && (fenced ? inside[i] : i > top); // the rest is chatter
   const barred = rows.filter((l) => BAR.test(l)).length, free = rows.filter((l, i) => counted(l, i) && !BAR.test(l) && !END.test(l)).length;
@@ -152,11 +185,20 @@ export function parseTranscript(raw: string): Transcript {
     if (((bare || own.length < 4) && SAYS_NO.test(own[0] ?? '')) || (bare && (own.length < 3 || own.some((l) => l.split(' ').length > 20)))) return { pages: new Map(), complete: false };
   }
 
-  const pages = new Map<number, Line[]>(), at = new Map<Line[], Map<number, number>>(); // page -> line number -> where that line is
+  const blocks = new Map<number, Block[]>(), pages = new Map<number, Line[]>(), at = new Map<Line[], Map<number, number>>(); // page -> line number -> where that line is
   let page = 1, last = 0, live = true, repeat = false, complete = false;
   rows.forEach((l, i) => {
     if (l === '```') { repeat = true; return; }
     if (!l) return;
+    const col = COLUMN.exec(l)?.slice(1).map(Number);
+    if (col || BLOCK.test(l)) {
+      const box: Block['box'] | null = col ? [0, 0, 1, 1] : boxOf(l), key = pages.get(page) ?? [], list = blocks.get(page) ?? [];
+      pages.set(page, key);
+      if (!box || (!col && String(list.at(-1)?.box) === String(box))) return; // said once more after "weiter"
+      blocks.set(page, [...list, { from: key.length, box, ...(col?.[0] && { col: [col[0] - 1, col[1]] as [number, number] }) }]);
+      at.delete(key); last = 0; live = true; // the numbers may begin again
+      return;
+    }
     const slip = bars ? COLON.exec(l) : null; // a bar forgotten in the middle
     const m = bars ? BAR.exec(l)?.slice(1) ?? (last && Number(slip?.[1]) === last + 1 ? slip : null) : colon && counted(l, i) ? COLON.exec(l) : null;
     const nr = m ? Number(m[1]) : 0, body = m ? (m[0] === '|' ? m[2].replace(/\s*\|\s*$/, '') : m[2]) : l;
@@ -185,7 +227,7 @@ export function parseTranscript(raw: string): Transcript {
     key.push(ws);
   });
   // a page without a single word ("SEITE 2: [keine Handschrift]") is no page
-  return { pages: new Map([...pages].filter(([, ls]) => ls.some((l) => l.some(Boolean))).sort((a, b) => a[0] - b[0])), complete };
+  return { pages: new Map([...pages].filter(([, ls]) => ls.some((l) => l.some(Boolean))).sort((a, b) => a[0] - b[0])), complete, ...(blocks.size && { blocks: new Map([...blocks].map(([n, bs]) => [n, bs.filter((b) => b.from < (pages.get(n)?.length ?? 0))] as const).filter((e) => e[1].length)) }) };
 }
 
 export const countWords = (t: Transcript) => [...t.pages.values()].flat(2).filter(Boolean).length;

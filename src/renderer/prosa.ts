@@ -34,10 +34,13 @@ const TALL = new RegExp(`[${[HEAD, ROOT[0], FRAC[0], MAP[0], ...CARD, NOTE, ...C
 export const closeUp = (text: string): string =>
   text.replace(/^(\u0006\u0006[^\n]*|(?<=\n)\u0002[^\u0003\n]{1,45}(?::\u0003|\u0003:))\n\n(?=([^\n]+))/gm, (m, h: string, next: string) => (TALL.test(next) ? m : `${h}\n`));
 
-/** Two words that must not be torn apart at the end of a line: z. B., d. h., V. 5, Art. 67, ca. 10, 5 %, 14. Juli, « Oui », « Ça va ? ». */
+const UNIT = /^(?:[cdkmMμ]?(?:m|g|l|L|s|N|J|W|V|A|Hz|Pa|mol|Wh|Ω)|h|min|t|LE|FE|VE)[²³]?(?:\/(?:h|s|l|L|mol|kg|[cdk]?m)[²³]?)?[.,;:)]*$/;
+/** Two words that must not be torn apart at the end of a line: z. B., d. h., V. 5, Art. 67, ca. 10, 5 %, 14. Juli, « Oui », « Ça va ? », c = 9 cm, x ∈ ℝ. */
 export const glued = (a: string, b: string): boolean =>
   (/^["„“(]*\p{L}\.$/u.test(a) && /^(?:\p{L}\.|\d)/u.test(b))
   || (/^["„“(]*(?:Art|Abs|Nr|Abb|Kap|Aufg|[Cc]a|[Vv]gl|Dr|Prof|Mr|Mrs|St|No|Bd|[Zz]|S|V)\.?$/u.test(a) && /^(?:\d|\p{Lu}\p{Ll})/u.test(b) && (a.endsWith('.') || /^(?:Mr|Mrs)$/.test(a)))
   || (/\d$/.test(a) && /^(?:%|°C|€|Euro|[mck]?m[²³]?|kg|g|f\.|ff\.)[.,;:)]*$/.test(b))
   || (/^\d{1,2}\.$/.test(a) && /^(?:Jan|Feb|März|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez|Jh|Jahrh)/.test(b))
+  || (/\d$/.test(a) && UNIT.test(b)) || (/^\d{1,3}$/.test(a) && /^000(?!\d)/.test(b))
+  || (/^[(]?\p{L}['′²³₀-₉ₐ-ₜᵢᵣᵤᵥ\uE000-\uE022]*$/u.test(a) && /^[=≈≠<>≤≥∈]$/.test(b)) || (/^[=≈≠<>≤≥∈]$/.test(a) && /^[+\-±]?[\dℕℤℚℝℂ]/.test(b))
   || /^[?!:;»]+["“.,)]*$/.test(b) || a === '«';

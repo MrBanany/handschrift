@@ -112,6 +112,7 @@ export function readGoodnotes(file: Uint8Array) {
     if (recs.length % 2) throw new Error('a stroke is a pair of records');
     for (let i = 0; i < recs.length; i += 2) {
       const meta = fields(recs[i]), wrap = fields(recs[i + 1]);
+      if (wrap.length === 1 && wrap[0][0] === 1) continue; // a picture, see images()
       if (wrap.length !== 1 || wrap[0][0] !== 7) throw new Error('second record of a stroke: one field 7');
       const inner = fields(wrap[0][2] as Uint8Array), id = str(get(meta, 1)!);
       if (str(get(inner, 1)!) !== id) throw new Error('stroke id differs between its two records');
@@ -119,5 +120,12 @@ export function readGoodnotes(file: Uint8Array) {
     }
     return out;
   };
-  return { files, notes, attachments, search, events, strokes, text: (f: ReadEvent, n: number) => str(get(f.body, n)!), num: (f: ReadEvent, n: number) => get(f.body, n) as number };
+  /** Pictures on the page: place in the stream (0 = under everything), both records, attachment id and frame [x, y, w, h] in GoodNotes units. */
+  const images = (path: string) => records(files.get(path)!).flatMap((r, i, all) => {
+    const wrap = fields(r);
+    if (wrap.length !== 1 || wrap[0][0] !== 1) return [];
+    const inner = fields(wrap[0][2] as Uint8Array), box = (f: number) => fields(get(inner, f) as Uint8Array).flatMap((p) => fields(p[2] as Uint8Array).map((c) => f32(c[2])));
+    return [{ at: i >> 1, meta: fields(all[i - 1]), inner, attachment: str(get(inner, 4)!), frame: box(2), shown: box(3) }];
+  });
+  return { files, images, notes, attachments, search, events, strokes, text: (f: ReadEvent, n: number) => str(get(f.body, n)!), num: (f: ReadEvent, n: number) => get(f.body, n) as number };
 }

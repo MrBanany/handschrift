@@ -1,5 +1,10 @@
-import SmilesDrawer from 'smiles-drawer';
 import { SUB, SUP } from './clean';
+
+// 200 kB that only a text with a [[molecule]] needs: loaded for that text (main.ts preview), else when the app is idle.
+let SmilesDrawer: typeof import('smiles-drawer').default | undefined;
+export const moleculesReady = () => !!SmilesDrawer;
+export const loadMolecules = async () => { SmilesDrawer = (await import('smiles-drawer')).default; };
+if (import.meta.env.MODE === 'test') await loadMolecules(); // tests call layout() without the app around it
 
 /** Atom in bond lengths (y down); label '' = a carbon corner without letters. dir: which way the H's are written. */
 export interface MolAtom { x: number; y: number; label: string; element: string; dir: 'left' | 'right' | 'up' | 'down'; lone?: number[] }
@@ -82,7 +87,7 @@ interface Raw { atoms: MolAtom[]; bonds: MolBond[]; rings: Molecule['rings']; im
 
 function draw(smiles: string, full: boolean): Raw | null {
   let out: Raw | null = null;
-  SmilesDrawer.parse(smiles, (tree) => {
+  SmilesDrawer!.parse(smiles, (tree) => {
     try {
       // The SVG drawer's preprocessor computes the 2-D layout without touching the DOM.
       const p = new (SmilesDrawer as unknown as { SvgDrawer: new (o: object) => { preprocessor: Pre } }).SvgDrawer({}).preprocessor;
@@ -152,6 +157,7 @@ const cache = new Map<string, Molecule | null>();
  * formula with every H, rings and bigger molecules as skeletal formula; " voll" or " skelett" at the end chooses.
  */
 export function molecule(spec: string): Molecule | null {
+  if (!SmilesDrawer) return null; // not remembered: drawn as soon as it is there
   if (cache.has(spec)) return cache.get(spec)!;
   const m = /\s+(voll|skelett)$/i.exec(spec.trim());
   const name = (m ? spec.trim().slice(0, m.index) : spec.trim());

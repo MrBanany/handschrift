@@ -9,3 +9,4 @@ dist/
 *.handschrift.json
 samples/
 !public/*.png
+!src/sheet/beispiel.png

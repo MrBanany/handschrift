@@ -13,12 +13,13 @@ export class Painter {
   fill(x0: number, y0: number, x1: number, y1: number, pred: (x: number, y: number) => boolean, rgb: [number, number, number]) {
     const [a, b, c, d, e, f] = this.T, det = a * e - b * d;
     const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => [a * x + b * y + c, d * x + e * y + f]);
+    const { data, width } = this.img, [r, g, bl] = rgb;
     const us = corners.map((p) => p[0]), vs = corners.map((p) => p[1]);
     for (let v = Math.max(0, Math.floor(Math.min(...vs))); v <= Math.min(this.img.height - 1, Math.ceil(Math.max(...vs))); v++) {
       for (let u = Math.max(0, Math.floor(Math.min(...us))); u <= Math.min(this.img.width - 1, Math.ceil(Math.max(...us))); u++) {
         const du = u - c, dv = v - f;
         const x = (e * du - b * dv) / det, y = (-d * du + a * dv) / det;
-        if (pred(x, y)) this.img.data.set(rgb, (v * this.img.width + u) * 4);
+        if (pred(x, y)) { const o = (v * width + u) * 4; data[o] = r; data[o + 1] = g; data[o + 2] = bl; }
       }
     }
   }

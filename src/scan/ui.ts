@@ -1,23 +1,24 @@
 import { lazy, optimize } from '../glyphstore/optimize';
 import type { Variant } from '../glyphstore/types';
-import { loadPdfjs } from '../import/load';
+import { isPdf, loadPdfjs } from '../import/load';
 import { drawPage } from '../renderer/draw';
-import { layout, profile } from '../renderer/layout';
+import { inkX, layout, profile } from '../renderer/layout';
 import { QUICK_KEYS, SINGLES } from '../template/layout';
 import type { Found } from './collect';
 import { isDerived } from './derive';
+import { pageImages } from './bilder';
 import { SCAN_PROMPT } from './prompt';
+import type { Learned, Original } from './stil';
 import { countWords, parseTranscript, SCAN_MAX, type Transcript } from './transcript';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Node | string)[]) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
-const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 
 interface Host {
   name: () => string; // the handwriting the letters go into
   load: (name: string) => Promise<Variant[]>;
-  save: (name: string, vs: Variant[]) => Promise<void>;
+  save: (name: string, vs: Variant[], style?: Learned) => Promise<void>;
   refuse: (name: string) => string | null; // why this name can't be used
   frame?: (v: Variant) => HTMLElement; // not used any more: picture() shows the whole descender and has no marks
   toast: (msg: string) => void;
@@ -95,6 +96,23 @@ export function sampleLine(vs: Variant[], width: number, lines = LINES.slice(wid
   }, (src) => by.get(src)!);
 }
 
+/** A line of the pages and the same words written by the app with what it learned there, in the same scale. */
+async function sideBySide(o: Original, st: Learned, vs: Variant[], width: number): Promise<[HTMLCanvasElement, HTMLCanvasElement] | null> {
+  const { library } = await import('./stil'), { lib, variants } = library(vs), xh = st.xh ?? 2.6, mm = o.mm || o.xh / xh, margin = 3, lineH = 3.2 * xh, by = new Map(variants.map((v) => [v.src, v]));
+  const { pages: [page], missing } = layout(o.text, lib, { xh, lineH, margin, pageW: 600, pageH: 90, hasty: 0.3, seed: 1, letterGap: st.letterGap, wordGap: st.wordGap, pen: st.pen });
+  if (missing.size) return null;
+  const pageW = margin * 2 + Math.max(o.w / mm, ...page.glyphs.map(({ g, m }) => inkX(g, m)[1] - margin)), pageH = lineH + margin + 1.8 * xh, px = (width * Math.min(2, devicePixelRatio)) / pageW, ink = $<HTMLInputElement>('ink').value || '#1c2340';
+  const app = drawPage(page, { ink, weight: 0, background: 'blank', crop: false, lineH, margin, pageW, pageH, pxPerMm: px }, (src) => by.get(src)!);
+  const own = mk('canvas', { width: o.w, height: o.h }), c = own.getContext('2d')!, d = c.createImageData(o.w, o.h), [r, g, b] = [1, 3, 5].map((i) => parseInt(ink.slice(i, i + 2), 16));
+  o.alpha.forEach((a, i) => d.data.set([r, g, b, a], i * 4));
+  c.putImageData(d, 0, 0);
+  const page1 = mk('canvas', { width: app.width, height: app.height }), x = page1.getContext('2d')!;
+  x.fillStyle = '#fff'; x.fillRect(0, 0, page1.width, page1.height);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(own, margin * px, (margin + lineH - o.base / mm) * px, (o.w / mm) * px, (o.h / mm) * px);
+  return [page1, app];
+}
+
 /** One sample as ink on nothing, with room for long descenders. Every picture has its base line at the same height: the strip below it draws that line (style.css .scan-strip). */
 const ABOVE = 125, BELOW = 78, SHOWN = 0.45; // template px around the base line, and CSS px per template px
 function picture(v: Variant): HTMLCanvasElement {
@@ -118,9 +136,11 @@ const GROUPS: [string, (k: string) => boolean][] = [
  */
 export function setupScan(host: Host) {
   const text = $<HTMLTextAreaElement>('scanText'), sheet = $('scan').querySelector<HTMLElement>('.sheet')!;
-  let files: File[] = [], via: Via = '', at = 0; // at: a step opened again by hand, 0 = the next one
+  let files: File[] = [], images: File[] = [], via: Via = '', at = 0; // at: a step opened again by hand, 0 = the next one
+  let forName = ''; // the handwriting the pages were sent to the AI for: another one may be in use when the answer comes
+  const name = () => forName || host.name();
   let manual = false, pages = 0, read: Transcript = { pages: new Map(), complete: true };
-  let found: Found[] = [], notes: string[] = [], own: Variant[] = [], job = 0, saving = false, pending = false;
+  let found: Found[] = [], learned: Learned | undefined, original: Original | null = null, notes: string[] = [], own: Variant[] = [], job = 0, saving = false, pending = false;
   const off = new Set<Found>();
 
   // ---------- which part is on screen ----------
@@ -136,10 +156,11 @@ export function setupScan(host: Host) {
     const el = document.activeElement;
     if (!$('scan').hidden && !(el && sheet.contains(el) && el.getClientRects().length)) sheet.focus({ preventScroll: true }); // the button just used may be gone now
   };
-  const note = () => { if (files.length) keep({ name: host.name(), via, open: !$('scan').hidden, files: files.map((f) => [f.name, f.type]) }); };
-  const canShare = () => navigator.maxTouchPoints > 0 && !!navigator.canShare?.({ files }); // computers have no AI app to share with
+  const note = () => { if (files.length) keep({ name: name(), via, open: !$('scan').hidden, files: files.map((f) => [f.name, f.type]) }); };
+  const toSend = () => (images.length ? images : files); // pictures of the pages: ChatGPT takes no PDF without an account
+  const canShare = () => navigator.maxTouchPoints > 0 && !!navigator.canShare?.({ files: toSend() }); // computers have no AI app to share with
   const paint = () => {
-    const next = !files.length ? 1 : !via ? 2 : 3, now = at || next, one = files.length === 1 ? `„${files[0].name}“` : 'dieselben Dateien';
+    const next = !files.length ? 1 : !via ? 2 : 3, now = at || next, made = images.length > 0 && images !== files, one = made ? images.length === 1 ? 'das Bild' : 'die Bilder' : files.length === 1 ? `„${files[0].name}“` : 'dieselben Dateien';
     for (const n of [1, 2, 3]) {
       const li = $(`scanStep${n}`), head = li.querySelector<HTMLButtonElement>('.scan-head')!;
       li.className = n === now ? 'now' : n < next ? 'done' : 'later';
@@ -147,23 +168,25 @@ export function setupScan(host: Host) {
       head.setAttribute('aria-expanded', String(n === now));
       if (n === now) head.setAttribute('aria-current', 'step'); else head.removeAttribute('aria-current');
     }
-    $('scanName').textContent = `für „${host.name()}“`;
+    $('scanName').textContent = `für „${name()}“`;
     $('scanFiles').textContent = files.length > 1 ? `${files.length} Dateien` : files[0]?.name ?? '';
-    $('scanMany').hidden = pages <= 5;
-    $('scanMany').textContent = `Das sind ${pages} Seiten, 1 bis 3 reichen.`;
+    $('scanMany').hidden = pages <= 8;
+    $('scanMany').textContent = `Das sind ${pages} Seiten. Das geht, aber 5 bis 6 reichen.`;
     const share = !manual && canShare();
     $('scanShare').hidden = $('scanManual').hidden = !share;
     $('scanPrompt').hidden = share;
-    $('scanHow').textContent = share ? 'Wähle ChatGPT, Gemini oder Claude, der Prompt ist dann schon kopiert.' : `Füge den Prompt in ChatGPT, Gemini oder Claude ein und häng ${one} an.`;
+    $('scanImages').hidden = share || !made;
+    $('scanHow').textContent = `${share ? 'Wähle ChatGPT oder Gemini, der Prompt ist dann schon kopiert.' : `${made ? 'Speichere die Seiten als Bilder. ' : ''}Füge den Prompt in ChatGPT oder Gemini ein und häng ${one} an.`} ChatGPT geht ohne Anmeldung, bei Gemini musst du angemeldet sein.${!made && files.some(isPdf) ? ' Eine PDF geht nur mit Anmeldung.' : ''}`;
     $('scanSent').textContent = via === 'share' ? 'gesendet' : via === 'copy' ? 'Prompt kopiert' : '';
-    $('scanNext').textContent = via === 'copy' ? `Schick der KI den Prompt mit ${one} und kopiere dann ihre ganze Antwort.` : 'Kopiere die ganze Antwort der KI und komm hierher zurück.';
-    $('scanHint').textContent = via ? 'Jetzt fehlt nur noch die Antwort der KI.' : 'Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast.';
+    $('scanNext').textContent = via === 'copy' ? `Schick der KI den Prompt, häng ${one} an und kopiere dann ihre ganze Antwort.` : 'Kopiere die ganze Antwort der KI und komm hierher zurück.';
+    $('scanHint').textContent = via ? 'Jetzt fehlt nur noch die Antwort der KI.' : 'Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast. Die Seiten schickst du dafür an eine KI.';
   };
   const go = (n = 0) => { at = n; show('steps'); note(); };
-  for (const n of [1, 2, 3]) $(`scanStep${n}`).querySelector<HTMLButtonElement>('.scan-head')!.onclick = () => { if (n === 3 && !via) via = 'had'; go(n); };
+  const send = (how: Via) => { via = how; forName = name(); };
+  for (const n of [1, 2, 3]) $(`scanStep${n}`).querySelector<HTMLButtonElement>('.scan-head')!.onclick = () => { if (n === 3 && !via) send('had'); go(n); };
 
   const open = () => {
-    const no = host.refuse(host.name());
+    const no = host.refuse(name());
     if (no) { host.toast(no); return $('setName').focus(); }
     $('scan').hidden = false;
     if (unseen) { unseen = false; void look(); }
@@ -186,45 +209,63 @@ export function setupScan(host: Host) {
   const wrong = (msg = '') => { $('scanFileError').hidden = !msg; $('scanFileError').textContent = msg; };
   const look = async () => { // the picture of the first page comes a moment later; a file that can't be read shows now and not after the AI has done its work
     const mine = files, thumb = $<HTMLImageElement>('scanThumb'), page = $<HTMLImageElement>('scanPage');
-    thumb.hidden = true; page.removeAttribute('src'); pages = 0;
+    thumb.hidden = true; page.removeAttribute('src'); pages = 0; images = []; $('scanStrip').replaceChildren(); $('scanBad').hidden = true;
     try {
       const p = await peek(mine);
       if (mine !== files) return;
       thumb.src = page.src = p.src; thumb.hidden = false; pages = p.pages;
       paint();
+      const strip = $('scanStrip'), bad: string[] = [];
+      strip.replaceChildren();
+      const made = await pageImages(mine, pages, (nr, small, fault) => {
+        if (mine !== files) return;
+        small.setAttribute('aria-hidden', 'true');
+        strip.append(mk('li', { className: fault ? 'bad' : '' }, small, mk('span', { textContent: fault || 'lesbar' })));
+        if (fault && fault !== 'leer') bad.push(`Seite ${nr} ist ${fault}.`);
+        $('scanBad').hidden = !bad.length; $('scanBad').textContent = `${bad.join(' ')} Fotografiere sie lieber noch einmal, hell und gerade von oben.`;
+      }).catch(() => mine); // ready before the tap: the share sheet opens only right inside it
+      if (mine !== files) return;
+      images = made;
+      paint();
     } catch (e) {
       if (mine !== files) return;
-      files = []; via = ''; forget();
-      wrong(plain(e, 'Diese Datei lässt sich nicht öffnen. Exportiere die Seiten in GoodNotes noch einmal als PDF.'));
+      files = []; via = forName = ''; forget();
+      wrong(plain(e, 'Diese Datei lässt sich nicht öffnen. Es gehen Fotos (JPG, PNG) und PDF.'));
       if (part === 'work') job++;
       go();
     }
   };
-  $<HTMLInputElement>('scanPages').onchange = (e) => {
-    const i = e.target as HTMLInputElement, got = [...i.files ?? []];
-    i.value = '';
+  const pickPages = (got: File[]) => {
     if (!got.length) return;
+    const no = got.find((f) => !isPdf(f) && !/^image\//.test(f.type) && !/\.(jpe?g|png|hei[cf]|webp)$/i.test(f.name));
+    if (no) { wrong(`„${no.name}“ geht hier nicht. Nimm Fotos (JPG, PNG) oder eine PDF.`); return go(1); }
     files = got.sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
     wrong();
     keepFiles(files).catch(() => {});
     void look();
     if (countWords(read) && read.complete) return void cut(); // other pages for an answer that is there already
-    via = '';
+    via = forName = ''; // a new start, for the handwriting in use
     go();
   };
+  $<HTMLInputElement>('scanPages').onchange = (e) => { const i = e.target as HTMLInputElement, got = [...i.files ?? []]; i.value = ''; pickPages(got); };
+  const hasFiles = (e: DragEvent) => part === 'steps' && !!e.dataTransfer?.types.includes('Files');
+  sheet.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); sheet.classList.add('drop'); } });
+  sheet.addEventListener('dragleave', (e) => { if (!sheet.contains(e.relatedTarget as Node | null)) sheet.classList.remove('drop'); });
+  sheet.addEventListener('drop', (e) => { sheet.classList.remove('drop'); if (hasFiles(e)) { e.preventDefault(); pickPages([...e.dataTransfer!.files]); } });
 
   // ---------- 2. over to the AI ----------
-  const sent = (how: Via) => { via = how; tell(); go(); };
+  const sent = (how: Via) => { send(how); tell(); go(); };
   // Copy and share both have to start inside the tap. Some apps drop the text that comes with a file, so the prompt is on the clipboard as well.
   $('scanShare').onclick = () => {
     void navigator.clipboard?.writeText(SCAN_PROMPT).catch(() => {});
     pending = true;
-    navigator.share({ files, text: SCAN_PROMPT }).then(() => { if (pending) sent('share'); }, (e: Error) => {
+    navigator.share({ files: toSend(), text: SCAN_PROMPT }).then(() => { if (pending) sent('share'); }, (e: Error) => {
       if (pending && e.name !== 'AbortError') { manual = true; paint(); }
     }).finally(() => { pending = false; });
   };
   // gone to the AI app: some of them never report back to the share sheet
   document.addEventListener('visibilitychange', () => { if (document.hidden && pending) { pending = false; sent('share'); } });
+  $('scanImages').onclick = () => { for (const f of images) { const a = mk('a', { href: URL.createObjectURL(f), download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60_000); } };
   $('scanManual').onclick = () => { manual = true; paint(); };
   $('scanPrompt').onclick = () => (async () => navigator.clipboard.writeText(SCAN_PROMPT))().then(() => { host.toast('Prompt kopiert.'); sent('copy'); }, () => host.toast('Kopieren ging nicht. Tippe noch einmal auf den Knopf.'));
 
@@ -270,17 +311,17 @@ export function setupScan(host: Host) {
   const painted = () => new Promise<void>((ok) => { requestAnimationFrame(() => setTimeout(ok)); setTimeout(ok, 250); }); // the animation has to be on screen before the long work starts
   const cut = async () => {
     const my = ++job;
-    at = 0; via ||= 'had';
+    at = 0; send(via || 'had');
     tell();
     $('scanSay').textContent = 'Seiten werden geöffnet …';
     $('scanRead').textContent = `${gist()} erkannt, das Ausschneiden dauert ein paar Sekunden.`;
     show('work');
     await painted();
     try {
-      own = await host.load(host.name());
+      own = await host.load(name());
       const { readNotes } = await import('./run'), r = await readNotes(files, read, own, (m) => { if (my === job) $('scanSay').textContent = m; });
       if (my !== job) return;
-      found = r.found; notes = r.notes; off.clear();
+      found = r.found; notes = r.notes; learned = r.style; original = r.line ?? null; off.clear();
       for (const f of found) if (!f.sure) off.add(f); // unsure ones are shown, but only taken when tapped
       if (off.size < found.length) return letters();
       go();
@@ -295,10 +336,17 @@ export function setupScan(host: Host) {
 
   // ---------- the letters ----------
   let later = 0;
-  const line = () => {
-    const box = $('scanSample');
+  const line = async () => {
+    const box = $('scanSample'), vs = [...own, ...found.filter((f) => !off.has(f)).map((f) => f.v)], my = job;
+    const two = original && learned ? await sideBySide(original, learned, vs, box.parentElement!.clientWidth).catch(() => null) : null; // only an extra, as below
+    if (my !== job) return;
+    if (two) {
+      two.forEach((c, i) => { c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Dieselben Wörter, von der App geschrieben' : 'Eine Zeile von deiner Seite'); });
+      box.hidden = false;
+      return box.replaceChildren(mk('figcaption', { textContent: 'Von deiner Seite' }), two[0], mk('figcaption', { textContent: 'Von der App' }), two[1]);
+    }
     let c: HTMLCanvasElement | null = null;
-    try { c = sampleLine([...own, ...found.filter((f) => !off.has(f)).map((f) => f.v)], box.parentElement!.clientWidth); } catch { /* only an extra: never in the way of the letters */ }
+    try { c = sampleLine(vs, box.parentElement!.clientWidth); } catch { /* only an extra: never in the way of the letters */ }
     box.hidden = !c;
     if (!c) return;
     c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Beispielzeile mit den ausgewählten Buchstaben');
@@ -311,7 +359,7 @@ export function setupScan(host: Host) {
     $('scanMiss').hidden = !miss.length || !on.length;
     $('scanMiss').textContent = `${miss.length === 1 ? 'Dieses schreibst' : `Diese ${miss.length} schreibst`} du gleich selbst: ${miss.join(' ')}`;
     save.disabled = saving || !on.length;
-    save.textContent = saving ? 'Wird gespeichert …' : !on.length ? 'Nichts ausgewählt' : miss.length ? `Übernehmen, dann ${miss.length} Zeichen schreiben` : 'Übernehmen';
+    save.textContent = saving ? 'Wird gespeichert …' : !on.length ? 'Nichts ausgewählt' : miss.length ? `Passt, noch ${miss.length} Zeichen schreiben` : 'Passt';
   };
   const from = (f: Found) => (isDerived(f.v) ? 'aus deinen Buchstaben zusammengesetzt' : `aus „${f.word}“`);
   const hit = (f: Found) => {
@@ -355,7 +403,8 @@ export function setupScan(host: Host) {
       parts.push(more);
     }
     parts.splice(ask.length ? 1 : 0, 0, mk('p', { className: 'scan-tip', textContent: 'Sieht ein Buchstabe falsch aus, tippe ihn an, dann kommt er nicht mit.' }));
-    $('scanGrid').replaceChildren(...parts);
+    // nothing has to be checked: what is unsure stays out by itself
+    $('scanGrid').replaceChildren(mk('details', { open: !original }, mk('summary', { textContent: ask.length ? `Buchstaben ansehen (${ask.length} unsicher)` : 'Buchstaben ansehen' }), mk('div', { className: 'scan-all' }, ...parts)));
     count();
     show('result');
     line();
@@ -363,8 +412,8 @@ export function setupScan(host: Host) {
   $('scanSave').onclick = async () => {
     saving = true; count();
     try {
-      await host.save(host.name(), found.filter((f) => !off.has(f)).map((f) => f.v));
-      found = []; notes = []; files = []; via = ''; manual = false; text.value = ''; read = { pages: new Map(), complete: true }; off.clear();
+      await host.save(name(), found.filter((f) => !off.has(f)).map((f) => f.v), learned);
+      found = []; notes = []; files = []; via = forName = ''; manual = false; text.value = ''; read = { pages: new Map(), complete: true }; off.clear();
       tell(); $('scanGrid').replaceChildren(); $('scanThumb').hidden = true;
       $('scan').hidden = true;
       go();
@@ -374,16 +423,28 @@ export function setupScan(host: Host) {
   };
 
   // ---------- back after a restart ----------
+  let back: Promise<void> | undefined;
   const kept = ((): Kept | null => { try { return JSON.parse(localStorage.getItem(KEEP) ?? 'null'); } catch { return null; } })();
   if (kept && Date.now() - kept.at < 24 * HOUR && 'caches' in window) {
-    $<HTMLInputElement>('setName').value = kept.name;
-    keptFiles(kept).then((got) => {
+    forName = kept.name; // not into the name field: what is written with the pen belongs to the handwriting in use
+    back = keptFiles(kept).then((got) => {
       if (files.length) return;
       files = got; via = kept.via;
       unseen = true; // drawing the pages loads the PDF reader: not at every start, only when somebody looks
       paint();
       if (kept.open && kept.via && Date.now() - kept.at < HOUR) open();
-    }).catch(forget);
+    }).catch(() => { forName = ''; forget(); });
   } else if (kept) forget();
   paint();
+  return {
+    /** An answer another app shared with this one (Android). False: there are no pages it could be for. */
+    answer: async (t: string) => {
+      await back;
+      if (!files.length) return false;
+      open(); take(t);
+      return true;
+    },
+    /** The handwriting has another name now. */
+    renamed: (from: string, to: string) => { if (forName === from) { forName = to; note(); paint(); } },
+  };
 }

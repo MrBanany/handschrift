@@ -39,6 +39,8 @@ const cache = new WeakMap<Uint8Array, number>();
 export const madeWidth = new WeakMap<Uint8Array, number>();
 /** … and the diameter (px) their dots are to be drawn with: a colon as thick as the full stop beside it. */
 export const madeDot = new WeakMap<Uint8Array, number>();
+/** … and the ink they were made from (rings filled to dots): the lines follow this one. Thinned, a thin stroke falls apart (the stem of a K); thickened, a narrow loop fills up. */
+export const madeFrom = new WeakMap<Uint8Array, Uint8Array>();
 
 /**
  * Pen width of a glyph in px: ink area / length of the centre line. Dots (i, ä, : …) are left out, they are no pen stroke;
@@ -111,7 +113,8 @@ const DOT = 16; // px: a separate ink spot no bigger than this (i-dot, full stop
 export function widen(v: Variant, delta: number, dotGoal = 0): Variant {
   const { w, h } = v;
   const bin = v.alpha.map((a) => (a >= 128 ? 1 : 0));
-  const alpha = Uint8Array.from(v.alpha);
+  const alpha = Uint8Array.from(v.alpha), plain = Uint8Array.from(v.alpha);
+  madeFrom.set(alpha, plain);
   if (delta) signedDist(bin, w, h).forEach((d, i) => { alpha[i] = soft(d, delta); });
   if (dotGoal > 0) {
     const { labels, comps } = components(bin, w, h);
@@ -131,7 +134,7 @@ export function widen(v: Variant, delta: number, dotGoal = 0): Variant {
       if (d > 0) d = Math.max(0, Math.min(d, gap - delta - 3));
       for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
         const l = labels[(y + y0) * w + x + x0];
-        if (l < 0 || l === id) alpha[(y + y0) * w + x + x0] = soft(sd[y * lw + x], d);
+        if (l < 0 || l === id) { alpha[(y + y0) * w + x + x0] = soft(sd[y * lw + x], d); plain[(y + y0) * w + x + x0] = soft(sd[y * lw + x], 0); }
       }
     });
   }

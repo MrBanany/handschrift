@@ -1,5 +1,5 @@
 export const toPng = (c: HTMLCanvasElement) =>
-  new Promise<Blob>((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG-Export fehlgeschlagen'))), 'image/png'));
+  new Promise<Blob>((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('Das Bild ließ sich nicht erstellen. Schließ andere Apps und versuch es noch einmal.'))), 'image/png'));
 
 export function download(blob: Blob, name: string) {
   const a = document.createElement('a');

@@ -14,11 +14,9 @@ export function components(bin: Uint8Array, w: number, h: number) {
     while (stack.length) {
       const p = stack.pop()!, x = p % w, y = (p - x) / w;
       c.size++;
-      c.x0 = Math.min(c.x0, x); c.x1 = Math.max(c.x1, x); c.y0 = Math.min(c.y0, y); c.y1 = Math.max(c.y1, y);
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        const q = ny * w + nx;
+      if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+      const xa = x ? x - 1 : 0, xb = x < w - 1 ? x + 1 : x, yb = y < h - 1 ? y + 1 : y;
+      for (let ny = y ? y - 1 : 0; ny <= yb; ny++) for (let q = ny * w + xa, end = ny * w + xb; q <= end; q++) {
         if (bin[q] && labels[q] < 0) { labels[q] = id; stack.push(q); }
       }
     }
@@ -26,35 +24,49 @@ export function components(bin: Uint8Array, w: number, h: number) {
   return { labels, comps };
 }
 
-/** Zhang-Suen thinning. Returns a 1-px skeleton mask. */
-export function zhangSuen(bin: Uint8Array, w: number, h: number): Uint8Array {
-  const img = Uint8Array.from(bin);
-  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : img[y * w + x]);
+/**
+ * Zhang-Suen thinning. Returns a 1-px skeleton mask. It eats a slanted stroke whole when that is an even number of pixels wide (the arm of an ×, the leg of ∠):
+ * then it is done again keeping the pixels with only two neighbours, which leaves such strokes two pixels thick in places.
+ */
+export function zhangSuen(bin: Uint8Array, w: number, h: number, least = 2): Uint8Array {
+  // worked on with an empty border: no pixel has to ask whether it has neighbours. This runs over every letter when the app starts.
+  const W = w + 2, img = new Uint8Array(W * (h + 2));
+  for (let y = 0; y < h; y++) img.set(bin.subarray(y * w, (y + 1) * w), (y + 1) * W + 1);
   let ink: number[] = []; // only what is still ink is looked at: most of a picture is empty
   for (let i = 0; i < img.length; i++) if (img[i]) ink.push(i);
-  let changed = true;
+  let changed = true, rounds = 0;
   while (changed) {
-    changed = false;
+    changed = false; rounds++;
     for (let pass = 0; pass < 2; pass++) {
       const del: number[] = [];
       for (const i of ink) {
-        const x = i % w, y = (i - x) / w;
-        // plain numbers, no array per pixel: this runs over every letter when the app starts
-        const N = at(x, y - 1), NE = at(x + 1, y - 1), E = at(x + 1, y), SE = at(x + 1, y + 1);
-        const S = at(x, y + 1), SW = at(x - 1, y + 1), W = at(x - 1, y), NW = at(x - 1, y - 1);
-        const b = N + NE + E + SE + S + SW + W + NW;
-        if (b < 2 || b > 6) continue;
+        const N = img[i - W], NE = img[i - W + 1], E = img[i + 1], SE = img[i + W + 1];
+        const S = img[i + W], SW = img[i + W - 1], L = img[i - 1], NW = img[i - W - 1];
+        const b = N + NE + E + SE + S + SW + L + NW;
+        if (b < least || b > 6) continue;
         // changes from background to ink around the pixel
-        const a = (NE & ~N) + (E & ~NE) + (SE & ~E) + (S & ~SE) + (SW & ~S) + (W & ~SW) + (NW & ~W) + (N & ~NW);
+        const a = (NE & ~N) + (E & ~NE) + (SE & ~E) + (S & ~SE) + (SW & ~S) + (L & ~SW) + (NW & ~L) + (N & ~NW);
         if (a !== 1) continue;
-        if (pass === 0 ? N * E * S || E * S * W : N * E * W || N * S * W) continue;
+        if (pass === 0 ? N * E * S || E * S * L : N * E * L || N * S * L) continue;
         del.push(i);
       }
       for (const i of del) img[i] = 0;
       if (del.length) { changed = true; ink = ink.filter((i) => img[i]); }
     }
   }
-  return img;
+  const sk = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) sk.set(img.subarray((y + 1) * W + 1, (y + 1) * W + 1 + w), y * w);
+  if (least === 2) {
+    // how far ink lies from the skeleton, walking through ink: never much more than half the pen, unless a stroke is gone
+    const far = new Int16Array(w * h).fill(-1), todo: number[] = [];
+    for (let i = 0; i < sk.length; i++) if (sk[i]) { far[i] = 0; todo.push(i); }
+    for (let n = 0; n < todo.length; n++) {
+      const i = todo[n], x = i % w;
+      if (far[i] > 1.5 * rounds + 2) return zhangSuen(bin, w, h, 3);
+      for (const q of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (q >= 0 && q < bin.length && bin[q] && far[q] < 0) { far[q] = far[i] + 1; todo.push(q); }
+    }
+  }
+  return sk;
 }
 
 const N8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];

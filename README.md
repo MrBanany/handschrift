@@ -1,38 +1,35 @@
 # Handschrift
 
-Persönlicher Handschrift-Generator als Web-App. Läuft komplett auf dem Gerät, ohne Server und ohne Cloud.
-Deine Handschrift-Proben liegen nur im Browser-Speicher deines Geräts und kommen nie ins Repository.
+Web-App, die getippten Text und hineinkopierte KI-Antworten in deiner eigenen Handschrift schreibt: <https://mrbanany.github.io/handschrift/>
 
-## Benutzen (iPad)
+![Links eine getippte Mathe-Aufgabe, rechts dieselbe Aufgabe von der App geschrieben, mit dem eingebauten Muster „locker und schnell“](public/vorschau.png)
 
-1. App-Adresse in **Safari** öffnen → Teilen → **Zum Home-Bildschirm**. Danach immer über das Home-Bildschirm-Symbol öffnen –
-   es hat einen eigenen Speicher, getrennt von Safari.
-2. Zum Ausprobieren unter **Schreiben** die Handschrift *Muster* wählen (wird aus einer Systemschrift erzeugt).
-3. Eigene Handschrift: oben rechts **Handschriften** → *Hier mit dem Pencil ausfüllen* (direkt in der App) → *Übernehmen*.
-   Oder: *Vorlage herunterladen* → in GoodNotes ausfüllen
-   (schwarzer oder dunkelblauer Stift, auf der durchgezogenen Linie) → als PDF exportieren → mit Namen importieren.
-   Mehrere Handschriften sind möglich; unter **Schreiben** umschalten.
-   Pfeile und Symbole (→ ⇒ ≈ ✓ ² …) stehen auf der letzten Seite; *nur Pfeile & Symbole* lädt sie einzeln.
-   Mit demselben Namen importiert, kommen sie zu den vorhandenen Zeichen dazu.
-   Oder aus fertigen Notizen: **Handschriften** → *Aus GoodNotes-Notizen übernehmen*. Seiten als PDF exportieren, mit dem Prompt aus der App
-   von ChatGPT, Gemini oder Claude abschreiben lassen, Antwort einfügen. Die App schneidet die Buchstaben auf dem Gerät aus, zeigt sie zur
-   Kontrolle und fragt danach nur noch die Zeichen ab, die auf den Seiten fehlen.
-4. Unter **Handschriften** → *Zeichen*: Kontrolle. Schlechte Varianten antippen und löschen.
-5. **Schreiben**: Text einfügen. KI-Antworten werden automatisch umgewandelt (Markdown, Formeln, Pfeile, Chemie).
-   Strukturformeln: `[[Ethanol]]` (Name) oder `[[CCO]]` (SMILES), z. B. die KI bitten:
-   „Gib Strukturformeln als SMILES in doppelten eckigen Klammern an.“ Auch Reaktionen: `[[Methan]] + 2 [[Sauerstoff]] → …`.
-   Einen Buchstaben in der Vorschau antippen tauscht ihn aus (andere Variante oder neu schreiben). Dann
-   - *In GoodNotes öffnen* → echte, radierbare GoodNotes-Tinte als .goodnotes-Datei (inoffizielles Format, Vorlage von
-     [InkLift](https://github.com/yellowHatpro/InkLift), MIT). Mit dem Lasso in die eigenen Notizen kopieren.
-   - *Als Bild kopieren* → in GoodNotes einsetzen (nur die Schrift, ohne Papier, als Bild).
-     Dort mit dem Lasso verschieben, größer/kleiner ziehen oder zuschneiden.
-   - *PDF* → PDF-Seiten mit Linien in GoodNotes importieren und darunter weiterschreiben.
-   Einstellungen (Zahnrad oben): *Linien* (Eng/Mittel/Weit) stellt Zeilenabstand und passende Schriftgröße ein.
-   *Optimieren* ist immer mindestens leicht an: Buchstaben sitzen auf der Grundlinie, kleine Buchstaben werden gleich hoch,
-   Ausreißer und zu weit geschriebene Paare fallen weg, Buchstabenabstände kommen aus deinen Proben.
-   Stärker geht's über den Regler oder einzeln unter *Handschriften* → *Optimierung prüfen*.
-   (Die Prüfung zeigt die Zeichen mit der größten Änderung zuerst.)
-6. Ab und zu **Sichern** (Backup-Datei), z. B. für ein neues Gerät.
+Die App rechnet auf deinem Gerät und hat kein Benutzerkonto. Deine Handschriften liegen nur im Speicher des Browsers.
+Deine Seiten verlassen das Gerät nur, wenn du sie selbst an eine KI oder eine andere App schickst.
+Gezählt wird mit GoatCounter: Aufrufe und Ereignisse wie „Export: PDF“ mit der Seitenzahl, nie Texte, Dateinamen oder Handschriften.
+
+## Was sie kann
+
+- Text schreiben, auch Überschriften, Listen und Tabellen aus KI-Antworten, Brüche, Wurzeln, Rechenwege, Pfeile und Strukturformeln
+- Ausgeben als GoodNotes-Datei mit radierbarer Tinte, als Bild zum Einsetzen oder als PDF
+- Im Reiter **Arbeitsblatt** eine PDF oder Fotos ausfüllen, auch mehrere Seiten: Die App nummeriert die Felder und packt Blatt und Auftrag in ein Bild für die KI, zum Beispiel ChatGPT. Deren Antworten schreibt sie in die Felder
+- Papier und Tinte je Schulfach merken, auch ein Foto von deinem eigenen Papier
+- Mehrere Handschriften speichern, dazu vier eingebaute Muster zum Ausprobieren
+
+## Benutzen
+
+1. Adresse öffnen. Auf iPad und iPhone in Safari (ab Version 16.4): Teilen → *Zum Home-Bildschirm*, dann immer über das Symbol starten.
+   Die App dort hat einen eigenen Speicher, getrennt von Safari.
+2. Handschrift anlegen, im Reiter **Meine Schrift**: *Hier in der App ausfüllen*. Du schreibst jedes Zeichen einmal, das dauert etwa 7 Minuten, in 6 kleinen Etappen.
+   Es geht auch aus 5 bis 6 fertigen Seiten (dabei hilft eine KI, der du sie schickst; die App lernt Buchstaben, Abstände und Strichdicke) oder mit einer PDF-Vorlage.
+   Zum Ausprobieren reicht ein Muster aus dem Auswahlfeld oben.
+3. Im Reiter **Text** den Text eintippen oder einfügen. *KI-Vorgabe kopieren* gibt dir einen Text für die KI, damit sie Formeln so schreibt,
+   dass die App sie lesen kann. Gefällt dir ein Buchstabe nicht, tippe ihn in der Vorschau an.
+4. *In GoodNotes öffnen*, *Als Bild kopieren* oder *PDF*.
+5. Ab und zu im Reiter **Meine Schrift** ein Backup speichern. Löschst du die Browserdaten, sind die Handschriften sonst weg.
+
+Strukturformeln stehen in doppelten eckigen Klammern, als Name `[[Ethanol]]` oder als SMILES `[[CCO]]`.
+Das GoodNotes-Format ist nicht offiziell dokumentiert. Nach einem Update von GoodNotes kann es sein, dass die App angepasst werden muss.
 
 ## Entwickeln
 
@@ -48,7 +45,7 @@ Jeder Push auf `main` baut und veröffentlicht die App automatisch auf GitHub Pa
 Module: `template/` (Vorlage), `import/` (PDF/Bild laden), `segmentation/` (Passermarken, Ausschneiden, Skelett, Ein-/Austritt),
 `glyphstore/` (IndexedDB mit mehreren Handschriften, Backup, Optimieren, Muster), `connectors/` (Verbindungswahrscheinlichkeit, Bézier-Verbindungen),
 `scan/` (Buchstaben aus fertigen Notizen: Prompt, Antwort der KI lesen, Wörter und Buchstaben finden),
-`sheet/` (Arbeitsblatt ausfüllen, zurzeit aus: `SHEETS` in `main.ts`; Felder suchen, Prompt, Antwort der KI lesen, in die Felder schreiben, PDF),
+`sheet/` (Arbeitsblatt ausfüllen: Felder suchen, Prompt, Antwort der KI lesen, in die Felder schreiben, PDF),
 `renderer/` (Layout mit Variation, Zeichnen), `export/` (PNG, PDF, `.goodnotes`, Teilen, Zwischenablage).
 
 ## Lizenzen

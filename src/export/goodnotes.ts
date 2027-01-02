@@ -2,11 +2,13 @@
 // The format is undocumented. Field layout after InkLift's notes (https://github.com/yellowHatpro/InkLift,
 // docs/goodnotes-format.md, MIT); a GoodNotes update may break it.
 import type { Background } from '../renderer/draw';
+import { ownShape } from '../renderer/eigenform';
 import type { Page } from '../renderer/layout';
-import { madeDot, madeWidth } from '../glyphstore/pen';
+import { madeDot, madeFrom, madeWidth } from '../glyphstore/pen';
 import { QUOTE } from '../glyphstore/optimize';
 import type { Variant } from '../glyphstore/types';
 import { components, zhangSuen } from '../segmentation/analyze';
+import { untangle } from '../segmentation/untangle';
 import { ATTACHMENT_UUID, PAGE_UUID, TEMPLATE } from './goodnotes-template';
 
 const GN_PER_MM = 132 / 25.4; // GoodNotes units per PDF point are 132/72
@@ -50,8 +52,7 @@ export function centerlines(alpha: Uint8Array, w: number, h: number, letter = fa
   const edge = (x: number, y: number) => {
     let best = Infinity;
     for (let r = 1; r <= best; r++) {
-      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx += Math.abs(dy) === r ? 1 : 2 * r) { // only the ring
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h || !bin[ny * w + nx]) best = Math.min(best, Math.hypot(dx, dy));
       }
@@ -118,7 +119,7 @@ export function centerlines(alpha: Uint8Array, w: number, h: number, letter = fa
   const widths = paths.filter((p) => p.pts.length >= 4).map((p) => p.w).sort((a, b) => a - b);
   const pen = widths.length ? widths[widths.length >> 1] : 0;
   const kept = paths.filter((p) => comps[p.comp].size >= 0.5 * pen * pen);
-  const lines = kept.map((p) => ({ pts: simplify(smooth(p.pts), 0.7), w: p.knot && pen ? Math.min(p.w, pen) : p.w, comp: p.comp }));
+  const lines = untangle(kept, sk, w, h, edge).map((p) => ({ pts: simplify(smooth(p.pts), 0.3), w: p.knot && pen ? Math.min(p.w, pen) : p.w, comp: p.comp }));
   joinParts(lines, letter);
   return lines.map(({ pts, w }) => ({ pts, w }));
 }
@@ -155,7 +156,7 @@ function joinParts(lines: { pts: Pt[]; w: number; comp: number }[], letter: bool
   const gaps: { i: number; j: number; from: Pt; d: number; at: Pt }[] = []; // point of line i -> nearest point of line j
   lines.forEach((a, i) => lines.forEach((b, j) => {
     if (i === j) return;
-    const touch = 0.8 * (a.w + b.w) / 2; // the round pen ends still overlap
+    const touch = 1; // px: the lines themselves have to meet. Judged by the ink's width, a gap hidden under it opened once the pen was drawn thinner (f and t torn at their crossing)
     if (i < j && crosses(a.pts, b.pts)) unite(i, j);
     for (const from of a.pts) {
       const n = nearest(from, b.pts);
@@ -172,11 +173,12 @@ function joinParts(lines: { pts: Pt[]; w: number; comp: number }[], letter: bool
   }
 }
 
-/** Smooth the pixel staircase of a skeleton path (1-2-1 average, twice), ends stay where they are. */
+/** Smooth the pixel staircase of a skeleton path (1-2-1 average, six times: wider than a stair, far narrower than a curve), ends stay where they are, and so does a tip set by untangle (a point further than a pixel step from its neighbours). */
 function smooth(p: Pt[]): Pt[] {
   let q = p;
-  for (let pass = 0; pass < 2; pass++) {
-    q = q.map((pt, i) => (i === 0 || i === q.length - 1 ? pt : [(q[i - 1][0] + 2 * pt[0] + q[i + 1][0]) / 4, (q[i - 1][1] + 2 * pt[1] + q[i + 1][1]) / 4]));
+  const fixed = p.map((a, i) => i === 0 || i === p.length - 1 || [p[i - 1], p[i + 1]].some((b) => Math.hypot(a[0] - b[0], a[1] - b[1]) > 2.5));
+  for (let pass = 0; pass < 6; pass++) {
+    q = q.map((pt, i) => (fixed[i] ? pt : [(q[i - 1][0] + 2 * pt[0] + q[i + 1][0]) / 4, (q[i - 1][1] + 2 * pt[1] + q[i + 1][1]) / 4]));
   }
   return q;
 }
@@ -192,6 +194,9 @@ function simplify(p: Pt[], eps: number): Pt[] {
   }
   return far <= eps ? [a, b] : [...simplify(p.slice(0, at + 1), eps).slice(0, -1), ...simplify(p.slice(at), eps)];
 }
+
+/** A pen line as it is stored: no more points than its shape needs, to a tenth of a px. */
+export const tidy = (p: Pt[]): Pt[] => simplify(p, 0.3).map(([x, y]): Pt => [Math.round(10 * x) / 10, Math.round(10 * y) / 10]).filter((q, i, all) => !i || q[0] !== all[i - 1][0] || q[1] !== all[i - 1][1]);
 
 /**
  * Dots as the eye expects them: one size across the page (a colon was hair-thin in one word and a blob in the next), a dot written as a small
@@ -221,6 +226,17 @@ function evenDots(lines: { pts: Pt[]; w: number }[], key: string, dot?: number, 
   }
 }
 
+const LETTER = /^[a-hk-zA-Z0-9ß]$/;
+/** The lines guessed from the picture alone. */
+export const traced = (v: Variant, alpha = v.alpha) => centerlines(alpha, v.w, v.h, LETTER.test(v.key));
+/** The lines the pen really made. What touches in the ink (or nearly, in a letter) is led together as with guessed ones: drawn with a thinner pen it would come apart. */
+function penned(ink: NonNullable<Variant['ink']>, v: Variant, alpha: Uint8Array) {
+  const { labels } = components(alpha.map((a) => (a >= 110 ? 1 : 0)), v.w, v.h);
+  const lines = ink.map(({ pts, w }) => ({ pts: [...pts], w, comp: labels[Math.floor(pts[0][1]) * v.w + Math.floor(pts[0][0])] }));
+  joinParts(lines, LETTER.test(v.key));
+  return lines.map(({ pts, w }) => ({ pts, w }));
+}
+
 // keyed by the bitmap itself: box ids repeat across handwriting sets
 const lineCache = new WeakMap<Uint8Array, { pts: Pt[]; w: number }[]>();
 /** Centre lines of a glyph (glyph px), made once per bitmap. Also what the picture is drawn from (renderer/draw). */
@@ -228,7 +244,8 @@ export function glyphLines(v: Variant) {
   // shortcut: letters whose dots are written as long strokes (ä, i …) and pairs/words keep the gaps the pen left; tell dots from strokes by place when that shows
   let lines = lineCache.get(v.alpha);
   if (!lines) {
-    lines = centerlines(v.alpha, v.w, v.h, /^[a-hk-zA-Z0-9ß]$/.test(v.key));
+    const from = (madeWidth.has(v.alpha) && madeFrom.get(v.alpha)) || v.alpha;
+    lines = v.ink ? penned(v.ink, v, from) : traced(v, from);
     // The width guessed per line is off by up to a fifth, and a word written as one piece looked bold beside the others: bring the glyph's mean to the pen's.
     const goal = madeWidth.get(v.alpha), strokes = lines.filter((l) => l.pts.length > 1);
     const len = (l: { pts: Pt[] }) => l.pts.slice(1).reduce((n, [x, y], i) => n + Math.hypot(x - l.pts[i][0], y - l.pts[i][1]), 0);
@@ -240,24 +257,19 @@ export function glyphLines(v: Variant) {
   return lines;
 }
 
-const meanWidth = new WeakMap<object, number>();
+const lengthOf = (p: Pt[]) => p.reduce((n, [x, y], i) => n + (i ? Math.hypot(x - p[i - 1][0], y - p[i - 1][1]) : 0), 0);
 /**
- * How much wider or thinner than scaled a placed glyph's strokes are drawn: exponents, indices, fractions and headings are the same letters in
- * another size, but written with the same pen. Brings every glyph to the page's usual stroke width (mm); dots alone stay as they are.
+ * How wide (mm) each line of a placed glyph is drawn: like a ballpoint in GoodNotes, the same everywhere, inside a letter and in exponents, fractions
+ * and headings too. Only a dot is a little wider, as the pen turns on the spot; a bullet is filled in.
  */
-export function evenWidth(page: Page, get: (src: string) => Variant): (p: Page['glyphs'][number]) => number {
-  const width = ({ g, m }: Page['glyphs'][number]) => {
-    const lines = glyphLines(get(g.src));
-    let w = meanWidth.get(lines);
-    if (w === undefined) {
-      let L = 0, A = 0;
-      for (const l of lines) l.pts.forEach((p, i) => { if (i) { const d = Math.hypot(p[0] - l.pts[i - 1][0], p[1] - l.pts[i - 1][1]); L += d; A += d * l.w; } });
-      meanWidth.set(lines, w = L >= DOT_LEN ? A / L : 0);
-    }
-    return w * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+export function evenWidth(page: Page, get: (src: string) => Variant): (p: Page['glyphs'][number], line: { pts: Pt[]; w: number }) => number {
+  const scale = ({ m }: Page['glyphs'][number]) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  const all = page.glyphs.flatMap((p) => glyphLines(get(p.g.src)).filter((l) => lengthOf(l.pts) >= DOT_LEN).map((l) => l.w * scale(p))).sort((a, b) => a - b);
+  const usual = all[all.length >> 1], pen = page.pen ?? usual;
+  return (p, line) => {
+    if (!pen) return line.w * scale(p); // nothing but dots
+    return lengthOf(line.pts) >= 6 ? pen : Math.max(pen, Math.min(pen * (p.g.key === '•' ? 2.5 : 1.4), (line.w * scale(p) * pen) / (usual || pen)));
   };
-  const all = page.glyphs.map(width).filter((w) => w > 0).sort((a, b) => a - b), pen = all[all.length >> 1];
-  return (p) => { const w = width(p); return w > 0 ? Math.max(0.5, Math.min(2, pen / w)) : 1; };
 }
 
 /** Every pen stroke on a laid-out page, in page mm. weight: the "Strichstärke" setting, as in the picture (draw.ts) 0.1 mm wider per step. */
@@ -272,9 +284,9 @@ export function inkStrokes(page: Page, get: (src: string) => Variant, weight = 0
   }
   const even = evenWidth(page, get);
   for (const p of page.glyphs) {
-    const { g, m, accent } = p, k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), f = even(p);
-    for (const line of glyphLines(get(g.src))) {
-      out.push({ pts: line.pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]), w: line.w * k * f + extra, accent });
+    const { g, m, accent } = p;
+    for (const line of ownShape(glyphLines(get(g.src)), p)) {
+      out.push({ pts: line.pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]), w: even(p, line) + extra, accent });
     }
   }
   for (const c of page.connectors) {
@@ -283,7 +295,7 @@ export function inkStrokes(page: Page, get: (src: string) => Variant, weight = 0
       const t = i / 12, u = 1 - t;
       pts.push([u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0], u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]]);
     }
-    out.push({ pts, w: 0.885 * (c.w0 + c.w1) / 2 + extra, accent: c.accent }); // the picture's are up to 18 % thinner in the middle (sampleConnector): on average this much
+    out.push({ pts, w: (c.w0 + c.w1) / 2 + extra, accent: c.accent });
   }
   // A character the handwriting lacks: a red box where it belongs, as in the picture, so the gap is never silent.
   for (const { x, y, w, h } of page.missing) out.push({ pts: [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]], w: 0.25, missing: true });
@@ -295,7 +307,7 @@ export function gnHint(missing: Iterable<string>, format: string, pages = 1, sho
   const keys = [...missing], list = keys.slice(0, 8).join(' ') + (keys.length > 8 ? ' …' : '');
   const parts = [];
   const one = keys.length === 1;
-  if (keys.length) parts.push(`${one ? '1 Zeichen fehlt' : `${keys.length} Zeichen fehlen`} in deiner Handschrift: ${list}. In GoodNotes ${one ? 'ist die Stelle' : 'sind die Stellen'} rot umrandet. Schreib ${one ? 'es' : 'sie'} unter „Zeichen“ nach.`);
+  if (keys.length) parts.push(`${one ? '1 Zeichen fehlt' : `${keys.length} Zeichen fehlen`} in deiner Handschrift: ${list}. In GoodNotes ${one ? 'ist die Stelle' : 'sind die Stellen'} rot umrandet. Schreib ${one ? 'es' : 'sie'} unter „Meine Schrift“ nach.`);
   if (format !== 'a4') parts.push('Die GoodNotes-Datei ist immer A4 hochkant.');
   if (pages !== shown) parts.push(`In GoodNotes ${pages === 1 ? 'ist es 1 Seite' : `sind es ${pages} Seiten`} statt ${shown} wie in der Vorschau, weil Papier und Zeilenabstand dort anders sind. Es fehlt nichts.`);
   return parts.join(' ');
@@ -459,7 +471,7 @@ export const GN_A4 = { w: A4.w * MM_PER_PT, h: A4.h * MM_PER_PT };
 
 /**
  * The GoodNotes paper for a background, with the line spacing and margin (mm) that put every baseline on one of its lines:
- * the tightest spacing the paper allows that is not much below the wanted one. Blank paper keeps the wanted spacing and margin (at most 12 mm).
+ * the tightest spacing the paper allows that is not much below the wanted one. Blank paper keeps the wanted spacing and margin.
  */
 export function gnPaper(background: Background, lineH: number, margin: number): { paper: GnPaper; lineH: number; margin: number } {
   const want = (0.85 * lineH) / MM_PER_PT;
@@ -467,9 +479,19 @@ export function gnPaper(background: Background, lineH: number, margin: number): 
     const paper: GnPaper = want <= PAPERS.narrow.pitch ? 'narrow' : 'wide', p = PAPERS[paper];
     return { paper, lineH: p.pitch * MM_PER_PT, margin: (p.first - 0.25 - p.pitch) * MM_PER_PT };
   }
-  if (background !== 'grid') return { paper: 'blank', lineH, margin: Math.min(margin, 12) };
+  if (background !== 'grid') return { paper: 'blank', lineH, margin };
   const p = PAPERS.squared, rows = Math.max(1, Math.ceil(want / p.pitch)); // squares per line of writing
   return { paper: 'squared', lineH: rows * p.pitch * MM_PER_PT, margin: (2 * p.pitch - 0.25) * MM_PER_PT };
+}
+
+/**
+ * The layout frame on a GoodNotes paper that gives the page of the preview: the writing starts and ends at the same place left and right (fit.margin only
+ * sets the height of the first line), so lines break alike; and where the paper's spacing is the wanted one, as many lines on a page.
+ * s: the preview's settings on an A4 page, dx: moved right by the correction margin.
+ */
+export function gnFrame(fit: { lineH: number; margin: number }, s: { lineH: number; margin: number; pageW: number; dx: number }) {
+  const inset = s.margin - fit.margin, rows = Math.floor((GN_A4.h - 2 * s.margin) / s.lineH), alike = inset !== 0 && Math.abs(fit.lineH / s.lineH - 1) < 0.03;
+  return { margin: fit.margin, lineH: fit.lineH, pageW: s.pageW - 2 * inset, dx: s.dx + inset, pageH: alike ? Math.min(GN_A4.h, 2 * fit.margin + (rows + 0.5) * fit.lineH) : GN_A4.h };
 }
 
 /** The paper as a PDF, drawn like GoodNotes' own (white page, grey 0.5 pt lines at the same places; none on blank paper). */
@@ -585,16 +607,54 @@ function freshIds() {
   return { id, swap };
 }
 
+// ---------- a picture on the page ----------
+
+const DOC_UUID = 'E838B1FD-A246-57EE-A23B-666A1F4ED19C'; // the template's document, renewed by freshIds
+/** A JPEG or PNG lying on the page, in page mm. */
+interface Picture { file: Uint8Array; x: number; y: number; w: number; h: number }
+
+/** "Attachment added" for a picture: like the paper's, but with an empty f12 (ex1, docs/gn-arbeitsblatt.md). Goes after the template's log. */
+const pictureEvent = (attachment: string, docId: string, size: number) => new Proto().string(1, attachment).msg(6, new Proto().string(1, attachment).string(2, attachment).varint(5, size).string(6, docId)
+  .double(10, LOG_END.ms + 1).string(11, crypto.randomUUID().toUpperCase()).bytes(12, []).varint(14, DEVICE_TAG).varint(15, LOG_END.seq + 1).varint(16, BALLPOINT)).record();
+
+/** The two notes records of a picture: frame (origin, size), then the visible part (centre, size), all of it here. */
+function pictureRecords(attachment: string, { x, y, w, h }: Picture): number[] {
+  const pair = (a: number, b: number) => new Proto().float(1, a * GN_PER_MM).float(2, b * GN_PER_MM), tag = () => (Math.random() * 2 ** 32) >>> 0;
+  const uuid = crypto.randomUUID().toUpperCase(), clock = new Proto().varint(1, 6).varint(2, tag());
+  const meta = new Proto().string(1, uuid).msg(2, clock).string(4, attachment).varint(8, DEVICE_TAG).varint(9, ++counter).varint(14, APP_TAG).varint(16, BALLPOINT);
+  const inner = new Proto().string(1, uuid).msg(2, new Proto().msg(1, pair(x, y)).msg(2, pair(w, h))).msg(3, new Proto().msg(1, pair(x + w / 2, y + h / 2)).msg(2, pair(w, h)))
+    .string(4, attachment).msg(5, new Proto().msg(1, new Proto().varint(2, tag()))).msg(15, clock).varint(18, BALLPOINT);
+  return [...meta.record(), ...new Proto().msg(1, inner).record()];
+}
+
+/** Where a sheet of w x h mm lies on GoodNotes' A4 page: as big as fits, in the middle. Sheet mm times k, plus x and y. */
+export function onA4(w: number, h: number) {
+  const k = Math.min(GN_A4.w / w, GN_A4.h / h);
+  return { k, x: (GN_A4.w - k * w) / 2, y: (GN_A4.h - k * h) / 2 };
+}
+
+/** A worksheet page (mm, its JPEG) as a .goodnotes document: the sheet is a picture on blank paper, the answers lie on it as ink, so the eraser takes only them. */
+export function sheetFile(sheet: { w: number; h: number; strokes: InkStroke[] }, jpg: Uint8Array, ink: string, thumbnail?: Uint8Array): Promise<Uint8Array> {
+  const { k, x, y } = onA4(sheet.w, sheet.h), rgba = cssRgba(ink) ?? [0, 0, 0, 1];
+  const strokes = sheet.strokes.map((s) => ({ ...s, w: s.w * k, pts: s.pts.map(([a, b]): Pt => [a * k + x, b * k + y]) }));
+  return writeFile([() => strokes], (s) => (s.missing ? MISSING_RGBA : rgba), 'blank', thumbnail, { file: jpg, x, y, w: sheet.w * k, h: sheet.h * k });
+}
+
 /** One page, or several in this order, as one .goodnotes document: GN_A4 pages of one of GoodNotes' papers (lay the text out with gnPaper). ink, head (headings), mark (highlighter): '#rrggbb' or 'rgba(…)'. */
-export async function goodnotesFile(page: Page | Page[], get: (src: string) => Variant, ink: string, thumbnail?: Uint8Array, head = ink, weight = 0, paper: GnPaper = 'blank', mark = MARK_DEFAULT): Promise<Uint8Array> {
+export function goodnotesFile(page: Page | Page[], get: (src: string) => Variant, ink: string, thumbnail?: Uint8Array, head = ink, weight = 0, paper: GnPaper = 'blank', mark = MARK_DEFAULT): Promise<Uint8Array> {
   const rgba = cssRgba(ink) ?? [0, 0, 0, 1], rgbaHead = cssRgba(head) ?? rgba, rgbaMark = cssRgba(mark) ?? cssRgba(MARK_DEFAULT)!; // a colour we cannot read must not become NaN in the file
+  return writeFile((Array.isArray(page) ? page : [page]).map((p) => () => inkStrokes(p, get, weight)), (s) => (s.missing ? MISSING_RGBA : s.mark ? rgbaMark : s.accent ? rgbaHead : rgba), paper, thumbnail);
+}
+
+/** pages: the strokes of each, made when their turn comes. picture: under the writing of the first page. */
+async function writeFile(pages: (() => InkStroke[])[], colour: (s: InkStroke) => number[], paper: GnPaper, thumbnail?: Uint8Array, picture?: Picture): Promise<Uint8Array> {
   const { id, swap } = freshIds(), pageId = id(PAGE_UUID), attId = id(ATTACHMENT_UUID), pdf = await paperPdf(paper);
-  const [first, ...rest] = Array.isArray(page) ? page : [page], more = rest.map((p) => ({ p, id: freshPair() + '1' }));
+  const [first, ...rest] = pages, picId = picture && crypto.randomUUID().toUpperCase(), more = rest.map((p) => ({ p, id: freshPair() + '1' }));
   // a stroke with a NaN in it (a layout slip) is left out: written, it would spoil the whole page
   const sound = (s: InkStroke) => s.pts.length > 0 && Number.isFinite(s.w) && s.pts.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
-  const strokes = (p: Page) => () => {
-    const notes: number[] = [];
-    for (const s of inkStrokes(p, get, weight)) if (sound(s)) notes.push(...strokeRecords(s, s.missing ? MISSING_RGBA : s.mark ? rgbaMark : s.accent ? rgbaHead : rgba));
+  const strokes = (p: () => InkStroke[]) => () => {
+    const notes = picture && p === first ? pictureRecords(picId!, picture) : []; // first: under the writing
+    for (const s of p()) if (sound(s)) notes.push(...strokeRecords(s, colour(s)));
     return new Uint8Array(notes);
   };
   return zip([
@@ -605,10 +665,11 @@ export async function goodnotesFile(page: Page | Page[], get: (src: string) => V
     [`search/${attId}`, b64(TEMPLATE.attSearch)],
     [`notes/${pageId}`, strokes(first)],
     ...more.map((m): [string, () => Uint8Array] => [`notes/${m.id}`, strokes(m.p)]),
-    ['index.events.pb', addPages(swap(withPaper(withAttachmentSize(b64(TEMPLATE.events), pdf.length), paper)), more.map((m) => m.id))],
+    ['index.events.pb', Uint8Array.from([...addPages(swap(withPaper(withAttachmentSize(b64(TEMPLATE.events), pdf.length), paper)), more.map((m) => m.id)), ...(picture ? pictureEvent(picId!, id(DOC_UUID), picture.file.length) : [])])],
     ...(thumbnail ? [['thumbnail.jpg', thumbnail] as [string, Uint8Array]] : []),
-    ['index.attachments.pb', swap(b64(TEMPLATE.attachments))],
+    ['index.attachments.pb', Uint8Array.from([...swap(b64(TEMPLATE.attachments)), ...(picture ? new Proto().string(1, picId!).string(2, `attachments/${picId}`).record() : [])])],
     [`attachments/${attId}`, pdf],
+    ...(picture ? [[`attachments/${picId}`, picture.file] as [string, Uint8Array]] : []),
     ['schema.pb', b64(TEMPLATE.schema)],
   ]);
 }

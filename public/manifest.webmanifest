@@ -1,16 +1,29 @@
 {
   "name": "Handschrift",
   "short_name": "Handschrift",
-  "description": "Schreibt getippten Text in deiner eigenen Handschrift – für GoodNotes.",
+  "lang": "de",
+  "description": "Schreibt getippten Text und KI-Antworten in deiner Handschrift, als GoodNotes-Tinte, Bild oder PDF.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#12151d",
   "theme_color": "#12151d",
+  "share_target": {
+    "action": "./teilen",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{ "name": "blatt", "accept": ["application/pdf", ".pdf", "image/jpeg", ".jpg", ".jpeg", "image/png", ".png"] }]
+    }
+  },
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ]
 }

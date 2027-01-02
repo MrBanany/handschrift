@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Handschrift" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="theme-color" content="#12151d" />
   <script>
     // The app cannot start in an old browser (Safari before 16.4 stops at the first lookbehind) or without storage:
@@ -30,6 +30,11 @@
         say('Die App darf hier nichts speichern und kann deshalb nicht starten.\n\nSchalte in den Einstellungen von Safari „Alle Cookies blockieren“ aus und lade die Seite neu.');
         return;
       }
+      // inside a foreign page, which could lay its own buttons over ours and have letters deleted: nothing can be tapped
+      if (self !== top) addEventListener('DOMContentLoaded', function () {
+        say('Die App ist hier in eine andere Seite eingebaut und deshalb gesperrt.\n\nÖffne sie direkt: ' + location.href.split(/[?#]/)[0]);
+        document.body.inert = true;
+      });
       // the app itself did not arrive (the counter script may be blocked, that does no harm)
       addEventListener('error', function (e) {
         if (e.target.tagName === 'SCRIPT' && e.target.type === 'module') say('Die App ließ sich nicht laden.\n\nPrüfe deine Internetverbindung und lade die Seite neu.');
@@ -39,12 +44,28 @@
   <script>
     // Before the CSS loads, so the app never flashes in the wrong theme.
     { const t = localStorage.getItem('theme') || 'auto';
-      document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t; }
+      document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
+      if (document.documentElement.dataset.theme === 'light') document.querySelector('meta[name=theme-color]').content = '#eceff4'; } // as applyTheme() in main.ts
   </script>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icon-192.png" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <title>Handschrift</title>
+  <title>Handschrift: Getippter Text in deiner Handschrift</title>
+  <meta name="description" content="Text eintippen oder eine KI-Antwort einfügen, und die App schreibt ihn in deiner Handschrift, auch Formeln und Brüche. Als GoodNotes-Tinte, Bild oder PDF. Kostenlos, ohne Anmeldung." />
+  <link rel="canonical" href="https://mrbanany.github.io/handschrift/" />
+  <!-- the preview in WhatsApp, Discord and iMessage: they need full addresses -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Handschrift" />
+  <meta property="og:locale" content="de_DE" />
+  <meta property="og:url" content="https://mrbanany.github.io/handschrift/" />
+  <meta property="og:title" content="Getippter Text in deiner Handschrift" />
+  <meta property="og:description" content="Text eintippen oder eine KI-Antwort einfügen, und die App schreibt ihn in deiner Handschrift, auch Formeln und Brüche. Als GoodNotes-Tinte, Bild oder PDF. Kostenlos, ohne Anmeldung." />
+  <meta property="og:image" content="https://mrbanany.github.io/handschrift/vorschau.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Links eine getippte Mathe-Aufgabe, rechts dieselbe Aufgabe von der App mit der Hand geschrieben auf Karopapier" />
+  <meta name="twitter:card" content="summary_large_image" />
 </head>
 <body>
   <!-- the logo mark: same drawing as public/icon.svg -->
@@ -55,8 +76,11 @@
   </symbol></svg>
   <header class="topbar">
     <button data-tab="write" class="brand on" aria-label="Handschrift"><svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark" /></svg><span class="wide">Handschrift</span></button>
+    <div class="etikett"><label class="pick"><span id="fachLabel">Fach</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10l4-4 4 4M8 14l4 4 4-4" /></svg>
+      <select id="fach" aria-label="Fach"><option value="mathe">Mathe</option><option value="deutsch">Deutsch</option><option value="englisch">Englisch</option><option value="andere" selected>Andere</option></select></label>
     <label class="pick"><canvas id="setInk" aria-hidden="true"></canvas><span id="setLabel"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10l4-4 4 4M8 14l4 4 4-4" /></svg>
-      <select id="set" aria-label="Handschrift auswählen"></select></label>
+      <select id="set" aria-label="Handschrift auswählen"></select></label></div>
+    <nav class="tabbar" aria-label="Bereiche"><button data-tab="write" class="on">Text</button><button data-tab="sheet">Arbeitsblatt</button><button data-tab="manage">Meine Schrift</button></nav>
     <button id="settingsOpen" class="icon" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
   </header>
   <main>
@@ -67,19 +91,21 @@
         <span class="row"><button id="installBtn" hidden>Installieren</button><button id="installClose">Später</button></span>
       </div>
       <div class="pad">
-      <textarea id="text" rows="7" placeholder="Text eintippen oder einfügen, zum Beispiel eine KI-Antwort"></textarea>
+      <textarea id="text" rows="7" aria-label="Dein Text" placeholder="Text eintippen oder einfügen, zum Beispiel eine KI-Antwort"></textarea>
+      <p id="textSaved" class="saved"></p>
       <div class="textbar">
         <button id="pasteText" class="small-btn" title="Ersetzt den Text durch den kopierten, zum Beispiel eine KI-Antwort (der alte Text bleibt im Verlauf)"><span><span class="wide">Kopierten </span>Text einfügen</span></button>
         <button id="exampleText" class="small-btn" title="Füllt eine kurze Mathe-Antwort ein, damit du siehst, wie es aussieht">Beispiel ansehen</button>
+        <label id="fileText" class="button small-btn" title="Word- oder Textdatei. Am Computer kannst du sie auch ins Textfeld ziehen.">Word-Datei öffnen<input type="file" accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" /></label>
         <button id="aiPrompt" class="small-btn" title="Einmal in ChatGPT & Co. einfügen: Dann schreibt die KI Brüche, Formeln und Strukturformeln so, dass die App sie per Hand schreiben kann.">KI-Vorgabe kopieren</button>
         <span class="tools">
           <button id="historyOpen" class="tool" aria-label="Verlauf" aria-expanded="false" aria-controls="history" title="Verlauf: deine letzten Blätter" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5" /><path d="M12 8v4.5l3 1.8" /></svg></button>
           <button id="clearText" class="tool" aria-label="Leeren" title="Textfeld leeren (der Text bleibt im Verlauf)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7M10.3 10.5v5.5M13.7 10.5v5.5" /></svg></button>
         </span>
       </div>
+      <button id="aiNotes" class="link notes-link" title="Für die KI: Sie tippt ein Foto deiner Mitschrift nur ab, die App schreibt sie sauber in deiner Handschrift.">Meine Notizen abschreiben</button>
       <div id="history" class="history" hidden></div>
       </div>
-      <button id="sheetOpen" class="sheet-open" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8.5L19 7.5V21H6z" /><path d="M14 3v5h5M9 12.5h7M9 16.5h4" /></svg><span><b>Arbeitsblatt ausfüllen</b><span>PDF oder Foto laden, Antworten in deiner Handschrift</span></span></button>
       <details class="ki-help">
         <summary>Mit KI: so geht's</summary>
         <ol>
@@ -96,6 +122,7 @@
         <button id="copy"><span><span class="wide">Als </span>Bild kopieren</span></button>
         <button id="share">PDF</button>
         <p class="muted small">Ohne GoodNotes? Nimm das Bild oder die PDF.</p>
+        <button id="explain" class="link" hidden>Kannst du es erklären?</button>
       </div>
       <div id="empty" class="card empty" hidden>
         <h2>Noch keine Handschrift auf diesem Gerät</h2>
@@ -107,36 +134,48 @@
       </div>
       </div>
       <div class="paper-col">
+      <div id="mine" class="mine" hidden><span id="mineText"></span><button id="mineGo">Eigene anlegen</button></div>
       <div id="previewBar" class="preview-bar">
+        <button type="button" id="lookOpen" class="look-open" aria-expanded="false" aria-controls="look"><i class="look-paper"></i><i class="look-ink"></i>Papier und Tinte<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5" /></svg></button>
+        <div id="look" class="look" hidden>
         <span class="seg" role="group" aria-label="Papier"><button type="button" data-bg="lined">Liniert</button><button type="button" data-bg="grid">Kariert</button><button type="button" data-bg="blank">Weiß</button></span>
-        <span class="swatches" role="group" aria-label="Tinte"><button type="button" data-ink="#1c2340" style="--c:#1c2340" aria-label="Dunkelblau"></button><button type="button" data-ink="#151515" style="--c:#151515" aria-label="Schwarz"></button><button type="button" data-ink="#1f4fbf" style="--c:#1f4fbf" aria-label="Blau"></button><button type="button" data-ink="#a3271e" style="--c:#a3271e" aria-label="Rot"></button><button type="button" data-ink="#22684a" style="--c:#22684a" aria-label="Grün"></button><button type="button" data-ink="#55565c" style="--c:#55565c" aria-label="Bleistift"></button></span>
+        <span class="swatches" role="group" aria-label="Tinte"><button type="button" data-ink="#1c2340" style="--c:#1c2340" aria-label="Dunkelblau"></button><button type="button" data-ink="#151515" style="--c:#151515" aria-label="Schwarz"></button><button type="button" data-ink="#1f4fbf" style="--c:#1f4fbf" aria-label="Blau"></button><button type="button" data-ink="#a3271e" style="--c:#a3271e" aria-label="Rot"></button><button type="button" data-ink="#22684a" style="--c:#22684a" aria-label="Grün"></button><button type="button" data-ink="#55565c" style="--c:#55565c" aria-label="Grau"></button></span>
         <span class="size" role="group" aria-label="Schriftgröße"><button type="button" id="sizeDown" class="tool" aria-label="Schrift kleiner" title="Schrift kleiner">A</button><button type="button" id="sizeUp" class="tool" aria-label="Schrift größer" title="Schrift größer">A</button></span>
-        <p id="previewHint" class="muted small preview-hint">Buchstabe antippen: austauschen. Lange drücken: kopieren.</p>
+        </div>
+        <p id="previewHint" class="muted small preview-hint" hidden>Buchstabe antippen: austauschen. Lange drücken: kopieren.</p>
         <span id="pageCount" class="page-count"></span>
-      </div>
-      <div id="pasteNote" class="note info fit-note" hidden>
-        <span id="pasteNoteText"></span>
-        <span class="row"><button id="pasteMode"></button><button id="pasteUndo">Rückgängig</button></span>
+        <button type="button" id="film" class="link" title="Ein kurzes Hochkant-Video: dein Text wird Strich für Strich geschrieben" hidden>Als Video</button>
+        <button type="button" id="fit" title="Verkleinert die Schrift gerade so weit, dass der Text auf eine Seite passt (höchstens auf 60 %). Der Zeilenabstand bleibt." hidden>Auf 1 Seite</button>
       </div>
       <div id="missing" class="note info miss-note" hidden></div>
-      <div id="fitNote" class="note info fit-note" hidden>
-        <span id="fitText"></span>
-        <button id="fit" class="primary" title="Verkleinert die Schrift gerade so weit, dass der Text auf eine Seite passt (höchstens auf 60 %). Der Zeilenabstand bleibt. Die Größe steht danach in den Einstellungen.">Auf eine Seite einpassen</button>
-      </div>
+      <div id="slips" class="note info fit-note" role="status" hidden></div>
       <p id="selNote" class="note info" hidden></p>
-      <p id="styleNote" class="note info" hidden></p>
       <div id="preview" class="preview"></div>
       </div>
     </section>
 
+    <!-- src/sheet/ui.ts fills this one -->
+    <section id="sheet" class="tab" aria-label="Arbeitsblatt">
+      <p id="sheetWait" class="muted" role="status">Wird geladen …</p>
+      <div id="sheetEmpty" class="card empty" hidden>
+        <h2>Erst eine Handschrift</h2>
+        <p class="muted">Wähle oben eine Muster-Schrift aus oder leg deine eigene an. Dann füllt die App damit dein Arbeitsblatt aus.</p>
+        <button data-goto="manage" class="primary">Zu „Meine Schrift“</button>
+      </div>
+    </section>
+
     <section id="manage" class="tab">
-      <header class="page-head"><h1>Handschriften</h1>
+      <header class="page-head"><h1>Meine Schrift</h1>
         <div class="row"><button id="setupOpen">Einrichtung</button><button id="howtoOpen">So geht's</button><button id="shareApp">App empfehlen</button></div>
       </header>
       <div class="card">
         <h2>Auf diesem Gerät</h2>
         <div id="draft" class="draft" hidden><span id="draftText"></span><button id="draftGo" class="primary">Weitermachen</button></div>
         <ul id="sets" class="list"></ul>
+      </div>
+      <div class="card">
+        <h2>Zeichen</h2>
+        <button data-goto="glyphs" class="scan-entry"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg><span><b>Alle Zeichen ansehen</b><span class="small">Nachschreiben, verbessern oder misslungene löschen.</span></span></button>
       </div>
       <div id="missingManage"></div>
 
@@ -145,24 +184,26 @@
         <label class="field"><span>Name</span><input id="setName" type="text" autocomplete="off" /></label>
         <button id="pencilOpen" type="button" class="primary scan-entry">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 5-4 7-7l6-6a2 2 0 0 0-3-3l-6 6c-3 2-6 4-7 7z" /><path d="M14 20h6" /></svg>
-          <span><b>Hier in der App ausfüllen</b><span class="small">Jedes Zeichen einmal schreiben, mit Stift oder Finger. Etwa 10 Minuten, Pause geht jederzeit.</span></span>
+          <span><b>Hier in der App ausfüllen</b><span id="pencilOpenText" class="small">Jedes Zeichen einmal schreiben, mit Stift oder Finger. Etwa 7 Minuten in kleinen Etappen, Pause geht jederzeit.</span></span>
         </button>
         <p class="muted small">Gibt es den Namen schon, kommen die Zeichen dort dazu.</p>
         <h3 class="or">Oder aus Notizen, die du schon hast</h3>
         <button id="scanOpen" type="button" class="scan-entry">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6" /><path d="M8 8h8M8 12h4" /><path d="M14 17.5h7M18 14l3.5 3.5L18 21" /></svg>
-          <span><b>Aus GoodNotes-Notizen übernehmen</b><span id="scanHint" class="muted small">Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast.</span></span>
+          <span><b>Aus GoodNotes-Notizen übernehmen</b><span id="scanHint" class="muted small">Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast. Die Seiten schickst du dafür an eine KI.</span></span>
         </button>
         <details id="viaPdf" class="more">
-        <summary>Oder die Vorlage in GoodNotes ausfüllen</summary>
+        <summary>Oder die Vorlage in GoodNotes oder auf Papier ausfüllen</summary>
         <ol class="steps">
           <li>Tippe auf <button id="template">Vorlage herunterladen</button> und öffne die Datei in GoodNotes. Nur Pfeile und Symbole: <button id="templateSymbols">nur Pfeile &amp; Symbole</button>. Wer verbunden schreibt, nimmt dazu <button id="templateCursive">nur Schreibschrift</button>.</li>
           <li>Schreib in jedes Kästchen, mit schwarzem oder dunkelblauem Stift. Der Buchstabe steht auf der durchgezogenen Linie. Der graue Buchstabe zeigt nur die Größe. Leere Kästchen sind okay.</li>
           <li>In GoodNotes: Teilen → Exportieren → PDF. Sichere die PDF, zum Beispiel in „Dateien“.</li>
-          <li>Hier auf <label class="button">PDF oder Bilder importieren<input id="file" type="file" accept="application/pdf,image/png,image/jpeg" multiple hidden /></label> tippen und die PDF auswählen. Die App liest dann deine Buchstaben ein.</li>
+          <li>Hier auf <label class="button">PDF oder Bilder importieren<input id="file" type="file" accept="application/pdf,image/png,image/jpeg" multiple /></label> tippen und die PDF auswählen. Die App liest dann deine Buchstaben ein.</li>
         </ol>
+        <p class="muted small">Auf Papier: ausdrucken, mit dunklem Kugelschreiber ausfüllen und jede Seite einzeln von oben fotografieren. Alle vier schwarzen Ecken müssen im Bild sein.</p>
         </details>
-        <pre id="log"></pre>
+        <div id="readResult" class="read-result" role="status" hidden></div>
+        <pre id="log" role="log"></pre>
       </div>
 
       <div class="card">
@@ -171,7 +212,7 @@
         <p id="styleResult" class="note info" hidden></p>
         <div id="styleCompare" class="style-compare" hidden></div>
         <div class="row">
-          <label class="button">Notizen auswählen<input id="notes" type="file" accept="application/pdf,image/png,image/jpeg" multiple hidden /></label>
+          <label class="button">Notizen auswählen<input id="notes" type="file" accept="application/pdf,image/png,image/jpeg" multiple /></label>
           <button id="styleReset" hidden>Gelernten Stil entfernen</button>
         </div>
       </div>
@@ -180,11 +221,19 @@
         <h2>Backup</h2>
         <p class="muted">Deine Handschriften liegen nur auf diesem Gerät. Ein Backup sichert sie als Datei, zum Beispiel in „Dateien“ oder iCloud. Wer die Datei hier lädt, hat deine Handschrift.</p>
         <div class="row"><button id="backupAll">Alle Handschriften sichern</button>
-        <label class="button">Backup laden<input id="restore" type="file" accept=".json,application/json" hidden /></label></div>
+        <label class="button">Backup laden<input id="restore" type="file" accept=".json,application/json" /></label></div>
       </div>
+
+      <details class="card">
+        <summary>Was bleibt hier, was geht raus?</summary>
+        <p><b>Auf diesem Gerät</b> liegen deine Handschriften, deine Texte, der Verlauf und die Einstellungen. Die App lädt sie nirgendwo hoch.</p>
+        <p><b>An eine KI</b> geht nur, was du ihr selbst gibst: bei „Aus Notizen übernehmen“ Seiten in deiner Handschrift, beim Arbeitsblatt das Blatt. Was dort damit passiert, bestimmt der Anbieter der KI.</p>
+        <p><b>Gezählt wird mit GoatCounter,</b> wie oft die Seite geöffnet wird und was benutzt wird, zum Beispiel „Export: PDF“ und wie viele Seiten. Deine Texte, Dateinamen und die Namen deiner Handschriften zählt die App nicht mit.</p>
+      </details>
     </section>
 
     <section id="glyphs" class="tab">
+      <button data-goto="manage" class="link back">‹ Meine Schrift</button>
       <h1 id="glyphsTitle"></h1>
       <p class="muted small"><span id="coverage"></span> Ein Zeichen antippen, um es neu zu schreiben oder Varianten zu löschen.</p>
       <div id="grid"></div>
@@ -195,24 +244,9 @@
     </section>
   </main>
 
-  <nav class="tabbar" aria-label="Bereiche">
-    <button data-tab="write" class="on">
-      <svg viewBox="0 0 24 24"><path d="M4 20c3-1 5-4 7-7l6-6a2 2 0 0 0-3-3l-6 6c-3 2-6 4-7 7z" /><path d="M14 20h6" /></svg>
-      Schreiben
-    </button>
-    <button data-tab="manage">
-      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
-      Handschriften
-    </button>
-    <button data-tab="glyphs">
-      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
-      Zeichen
-    </button>
-  </nav>
-
   <div id="settings" class="overlay" hidden>
-    <div class="sheet settings">
-      <header class="sheet-head"><strong>Einstellungen</strong><button id="settingsClose" class="primary">Fertig</button></header>
+    <div class="sheet settings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <header class="sheet-head"><strong id="settingsTitle">Einstellungen</strong><span id="setSaved" class="saved"></span><button id="settingsClose" class="primary">Fertig</button></header>
       <div id="opts" class="opts">
         <!-- what the page shows at once needs no words here; a line of help only where the name does not say it -->
         <h3>Blatt</h3>
@@ -221,11 +255,14 @@
             <span class="seg small" id="paper">
               <button type="button" data-bg="lined">Liniert</button>
               <button type="button" data-bg="grid">Kariert</button>
+              <button type="button" data-bg="dots">Punkte</button>
               <button type="button" data-bg="blank">Weiß</button>
               <button type="button" data-bg="transparent">Ohne</button>
+              <button type="button" data-bg="eigen">Eigenes</button>
             </span>
             <input id="background" type="hidden" value="lined" />
           </div>
+          <div id="eigen" class="eigen" hidden></div>
           <div class="field">
             <span>Linienabstand</span>
             <span class="seg small" id="rule">
@@ -233,6 +270,16 @@
               <button type="button" data-rule="1">Mittel</button>
               <button type="button" data-rule="2">Weit</button>
             </span>
+          </div>
+          <label class="field"><span>… genau</span><input id="lineH" type="range" min="6" max="30" step="0.1" value="8.7" aria-label="Linienabstand genau" /><output data-for="lineH"></output></label>
+          <div class="field">
+            <span>Korrekturrand</span>
+            <span class="seg small">
+              <button type="button" data-rand="">Ohne</button>
+              <button type="button" data-rand="links">Links</button>
+              <button type="button" data-rand="rechts">Rechts</button>
+            </span>
+            <input id="rand" type="hidden" value="" />
           </div>
           <div class="field">
             <span>Format</span>
@@ -254,7 +301,7 @@
         <h3>Farben</h3>
           <div class="field">
             <span>Tinte</span>
-            <span class="swatches"><button type="button" data-ink="#1c2340" style="--c:#1c2340" aria-label="Dunkelblau"></button><button type="button" data-ink="#151515" style="--c:#151515" aria-label="Schwarz"></button><button type="button" data-ink="#1f4fbf" style="--c:#1f4fbf" aria-label="Blau"></button><button type="button" data-ink="#a3271e" style="--c:#a3271e" aria-label="Rot"></button><button type="button" data-ink="#22684a" style="--c:#22684a" aria-label="Grün"></button><button type="button" data-ink="#55565c" style="--c:#55565c" aria-label="Bleistift"></button><input id="ink" type="color" value="#1c2340" aria-label="Eigene Farbe" /></span>
+            <span class="swatches"><button type="button" data-ink="#1c2340" style="--c:#1c2340" aria-label="Dunkelblau"></button><button type="button" data-ink="#151515" style="--c:#151515" aria-label="Schwarz"></button><button type="button" data-ink="#1f4fbf" style="--c:#1f4fbf" aria-label="Blau"></button><button type="button" data-ink="#a3271e" style="--c:#a3271e" aria-label="Rot"></button><button type="button" data-ink="#22684a" style="--c:#22684a" aria-label="Grün"></button><button type="button" data-ink="#55565c" style="--c:#55565c" aria-label="Grau"></button><input id="ink" type="color" value="#1c2340" aria-label="Eigene Farbe" /></span>
           </div>
           <div class="field">
             <span>Überschriften</span>
@@ -268,7 +315,6 @@
           </div>
           <details class="more">
             <summary>Weitere Einstellungen</summary>
-            <label class="field"><span>Zeilenabstand</span><input id="lineH" type="range" min="6" max="30" step="0.1" value="8.7" /><output data-for="lineH"></output></label>
             <label class="field"><span>Strichstärke</span><input id="weight" type="range" min="0" max="3" step="0.25" value="0" /><output data-for="weight"></output></label>
             <label class="field"><span>Ränder</span><input id="margin" type="range" min="0" max="40" step="1" value="15" /><output data-for="margin"></output></label>
           </details>
@@ -283,10 +329,10 @@
   </div>
 
   <div id="review" class="overlay" hidden>
-    <div class="sheet">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
       <header class="sheet-head">
-        <button id="reviewClose" aria-label="Schließen">Fertig</button>
-        <strong>Verbesserungen prüfen</strong>
+        <button id="reviewClose">Fertig</button>
+        <strong id="reviewTitle">Verbesserungen prüfen</strong>
         <span id="reviewProgress" class="muted small"></span>
       </header>
       <div class="compare">
@@ -304,12 +350,12 @@
   </div>
 
   <div id="swap" class="overlay" hidden>
-    <div class="sheet swap">
+    <div class="sheet swap" role="dialog" aria-modal="true" aria-labelledby="swapTitle">
       <h2 id="swapTitle"></h2>
       <p id="swapHint" class="hint"></p>
       <div id="swapVariants" class="variants"></div>
       <div id="swapPaper" class="swap-paper">
-        <canvas id="swapPad" class="swap-pad"></canvas>
+        <canvas id="swapPad" class="swap-pad" role="img" aria-label="Schreibfeld"></canvas>
         <ul class="guide-legend">
           <li class="g-base"><b>Grundlinie:</b> hier steht der Buchstabe</li>
           <li class="g-x"><b>Mittellinie:</b> so hoch wie a, n, o</li>
@@ -318,8 +364,8 @@
       </div>
       <div class="row">
         <button id="swapSave" class="primary">Speichern</button>
-        <button id="swapWrite">Leeren</button>
-        <button id="swapClose" class="link">Schließen</button>
+        <button id="swapClose">Schließen</button>
+        <button id="swapWrite" class="link">Leeren</button>
       </div>
     </div>
   </div>
@@ -330,21 +376,28 @@
       <header class="sheet-head"><span><strong id="scanTitle">Aus Notizen übernehmen</strong><span id="scanName" class="muted small"></span></span><button id="scanClose">Schließen</button></header>
       <ol id="scanSteps" class="scan-steps">
         <li id="scanStep1">
-          <button type="button" class="scan-head" aria-controls="scanBody1"><i aria-hidden="true"></i><span><b>PDF wählen</b><small id="scanFiles"></small></span><img id="scanThumb" alt="" hidden /><em>Ändern</em></button>
+          <button type="button" class="scan-head" aria-controls="scanBody1"><i aria-hidden="true"></i><span><b>Seiten wählen</b><small id="scanFiles"></small></span><img id="scanThumb" alt="" hidden /><em>Ändern</em></button>
           <div id="scanBody1" class="scan-body">
-            <p>Exportiere in GoodNotes 1 bis 3 volle Seiten als PDF.</p>
+            <div class="scan-good" role="img" aria-label="Gutes Foto: ganze Seite, gerade von oben. Schlecht: schräg und abgeschnitten.">
+              <svg viewBox="0 0 64 84"><rect class="desk" x="1" y="1" width="62" height="82" rx="8" /><path class="page" d="M10 10h44v64H10z" /><path d="M16 22h30M16 31h32M16 40h26M16 49h31M16 58h20" /></svg>
+              <svg viewBox="0 0 64 84" class="no"><rect class="desk" x="1" y="1" width="62" height="82" rx="8" /><path class="page" d="M22 1h41v60L44 83H1V52z" /><path d="M28 16l30 12M24 26l32 13M20 36l30 12M16 46l30 12" /></svg>
+            </div>
             <p id="scanFileError" class="note warn" role="alert" hidden></p>
-            <label class="button primary">PDF auswählen<input id="scanPages" type="file" accept="application/pdf,image/png,image/jpeg" multiple /></label>
+            <label class="button primary">5 bis 6 Seiten auswählen<input id="scanPages" type="file" accept="application/pdf,image/png,image/jpeg" multiple /></label>
+            <p class="muted small">Fotos oder PDF, auch gemischt. Weniger geht auch.</p>
           </div>
         </li>
         <li id="scanStep2">
           <button type="button" class="scan-head" aria-controls="scanBody2"><i aria-hidden="true"></i><span><b>An eine KI schicken</b><small id="scanSent"></small></span><em>Nochmal</em></button>
           <div id="scanBody2" class="scan-body">
+            <ul id="scanStrip" class="scan-pages" aria-label="Deine Seiten"></ul>
+            <p id="scanBad" class="note warn" role="status" hidden></p>
             <p id="scanMany" class="note info" hidden></p>
             <p id="scanHow"></p>
             <button id="scanShare" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4" /><path d="M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1" /></svg>An KI-App senden</button>
+            <button id="scanImages" hidden>Seiten als Bilder speichern</button>
             <button id="scanPrompt" class="primary">Prompt kopieren</button>
-            <p class="muted small">Die PDF geht an den Anbieter der KI, nimm also keine privaten Seiten.</p>
+            <p class="muted small">Du gibst diese Seiten damit einer KI. Nimm also keine privaten.</p>
             <div class="scan-quiet"><button id="scanManual" class="link">Klappt nicht? Prompt selbst einfügen</button></div>
           </div>
         </li>
@@ -394,46 +447,63 @@
     <div class="front-paper"><img src="./intro-seite.png" width="480" height="250" alt="Beispiel: eine Seite Bio-Notizen in Handschrift" /></div>
   </div>
 
-  <!-- first start: src/start.ts; the page beside it is written by the app itself -->
+  <!-- first start: src/start.ts; what is on the papers is written by the app itself -->
   <div id="start" class="front" role="dialog" aria-modal="true" aria-label="Willkommen" hidden>
-    <div class="front-text">
-      <svg class="logo big" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark" /></svg>
-      <section data-step="try">
-        <h1>KI-Antwort rein,<br />deine Handschrift raus</h1>
-        <p>Du schreibst einmal jedes Zeichen. Danach schreibt die App jede KI-Antwort in deiner Handschrift, auch Brüche und Wurzeln. <b>Kostenlos, ohne Konto, deine Schrift bleibt auf dem Gerät.</b></p>
-        <label for="startText">Probier es aus, hier noch mit einer Muster-Schrift:</label>
-        <textarea id="startText" rows="6" maxlength="400" spellcheck="false" autocapitalize="off">**Löse** $x^2 - 6x + 5 = 0$
-
-$$x_{1,2} = \frac{6}{2} \pm \sqrt{9-5}$$
-$$x_{1,2} = 3 \pm 2$$
-
-**Lösung:** $x_1 = 5$ und $x_2 = 1$</textarea>
-        <button id="startGo" class="primary">Los geht's</button>
-        <button id="introTour" class="link tour-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>Kurz-Video ansehen (1 Minute)</button>
-      </section>
-      <section data-step="install" hidden>
+    <header class="front-top">
+      <svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><use href="#mark" /></svg><b>Handschrift</b>
+      <button id="introTour" class="link tour-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>Kurz-Video</button>
+      <button id="startLater" class="link" hidden>Später</button>
+    </header>
+    <section data-step="try">
+      <div class="try-head">
+        <h1>Dein Text in deiner Handschrift</h1>
+        <p>Füg eine KI-Antwort ein oder tipp selbst. Die App macht Handschrift daraus.</p>
+      </div>
+      <div class="folder">
+        <div class="folder-tab"><label for="startText">Text</label><span>Probier es aus, noch mit einer Muster-Schrift</span></div>
+        <textarea id="startText" rows="2" maxlength="240" spellcheck="false" autocapitalize="sentences">Die Pflanze macht aus Licht, Wasser und CO2 Zucker und Sauerstoff.</textarea>
+        <canvas id="startPaper" role="img" aria-label="Dein Text, von der App mit der Hand geschrieben"></canvas>
+      </div>
+      <div class="folder">
+        <div class="folder-tab"><b>Arbeitsblatt</b><span>Antippen füllt es noch einmal aus</span></div>
+        <button id="startSheet" aria-label="Beispiel: ein Arbeitsblatt, die App trägt die Antworten in Handschrift ein. Noch einmal ansehen"></button>
+        <label id="startFile" class="hochladen"><span class="button">PDF oder Foto auswählen</span><small>Mit deinem eigenen Blatt ausprobieren<span class="ziehen">, auch hierher ziehen</span></small><input type="file" accept="application/pdf,image/png,image/jpeg" /></label>
+      </div>
+      <p class="try-note">Kostenlos und ohne Konto. Dein Text bleibt auf dem Gerät.</p>
+      <div class="try-go">
+        <button id="startGo" class="primary">Mit meinem Text weiter</button>
+        <button id="startOwn">Eigene Schrift</button>
+      </div>
+    </section>
+    <section data-step="install" hidden>
+      <div class="front-words">
+        <ol class="front-way"></ol>
         <h1 id="startInstallTitle" tabindex="-1"></h1>
         <p id="startInstallWhy"></p>
+        <button id="startInstall" class="primary" hidden>Installieren</button>
         <ol id="startSteps" class="front-steps"></ol>
         <button id="startLink" class="primary" hidden>Link kopieren</button>
         <button id="startSkip">Hier im Browser weitermachen</button>
-      </section>
-      <section data-step="choose" hidden>
-        <h1 tabindex="-1">Womit fängst du an?</h1>
-        <div class="front-ways">
-          <button id="start-own"><b>Meine Handschrift anlegen</b><span>Du schreibst jedes Zeichen einmal, mit Stift oder Finger. Das dauert etwa 10 Minuten, Pause machen geht jederzeit.</span></button>
-          <button id="start-notes"><b>Aus GoodNotes-Notizen übernehmen</b><span>Die App holt deine Buchstaben aus Seiten, die du schon geschrieben hast. Dabei hilft eine KI.</span></button>
-          <button id="start-sample"><b>Erst mit einem Muster ausprobieren</b><span>Sofort losschreiben, mit einer fertigen Handschrift. Deine eigene kannst du später anlegen.</span></button>
-        </div>
-        <label class="button link">Handschrift-Datei von jemandem laden<input id="welcomeRestore" type="file" accept=".json,application/json" hidden /></label>
-      </section>
-    </div>
-    <div class="front-paper"><canvas id="startPaper" role="img" aria-label="Dein Text, von der App mit der Hand geschrieben"></canvas></div>
+      </div>
+      <div class="front-icon" aria-hidden="true"><img src="./icon-192.png" width="96" height="96" alt="" /><span>Handschrift</span></div>
+    </section>
+    <section data-step="own" hidden>
+      <div class="front-words">
+        <ol class="front-way"></ol>
+        <h1 tabindex="-1">Jetzt mit deiner eigenen Schrift</h1>
+        <p>Du schreibst <span id="startCount"></span> Zeichen mit Stift oder Finger, <span id="startTime"></span> Den ersten Satz in deiner Schrift siehst du schon nach der ersten kleinen Etappe.</p>
+        <p class="front-facts">Alles wird sofort gespeichert. Pause geht jederzeit.</p>
+        <button id="start-own" class="primary">Anfangen</button>
+        <button id="start-notes" class="link">Lieber Seiten hochladen, die ich schon habe</button>
+        <label class="button link">Gesicherte Handschrift laden<input id="welcomeRestore" type="file" accept=".json,application/json" /></label>
+      </div>
+      <div class="folder"><div class="folder-tab"><b>Meine Schrift</b><span>So sieht es beim Muster aus</span></div><canvas id="startLetters" role="img" aria-label="Das Alphabet und die Ziffern in der Muster-Schrift"></canvas></div>
+    </section>
   </div>
 
   <div id="setup" class="overlay" hidden>
-    <div class="sheet welcome">
-      <h2>Einrichtung</h2>
+    <div class="sheet welcome" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+      <h2 id="setupTitle">Einrichtung</h2>
       <ol class="steps">
         <li><b>Handschrift anlegen</b> <span id="setup1" class="muted"></span>
           <p class="muted small">Am einfachsten: „In der App ausfüllen“. Du schreibst jedes Zeichen einmal, mit Stift oder Finger. Die PDF-Vorlage ist für alle, die lieber in GoodNotes schreiben.</p>
@@ -450,21 +520,60 @@ $$x_{1,2} = 3 \pm 2$$
   </div>
 
   <div id="howto" class="overlay" hidden>
-    <div class="sheet welcome">
-      <h2>So geht's</h2>
+    <div class="sheet welcome" role="dialog" aria-modal="true" aria-labelledby="howtoTitle">
+      <h2 id="howtoTitle">So geht's</h2>
       <button id="howtoTour" class="tour-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>Kurz-Video ansehen</button>
-      <ol class="steps">
-        <li><b>Erst ausprobieren:</b> Oben im Auswahlfeld gibt es fertige Muster, zum Beispiel Druckschrift oder Schreibschrift. Damit klappt alles sofort, auch ohne eigene Handschrift.</li>
-        <li><b>Handschrift anlegen:</b> Geh zu „Handschriften“. Tippe auf „Hier in der App ausfüllen“. Schreib jedes Zeichen einmal. Das nächste kommt von selbst, oder du tippst auf „Weiter“. Am Ende tippst du auf „Übernehmen“. Pause geht jederzeit: Später tippst du auf „Weitermachen“. Oder tippe auf „Aus GoodNotes-Notizen übernehmen“: Dann kommen die Buchstaben aus Seiten, die du schon geschrieben hast.</li>
-        <li><b>Text schreiben:</b> Geh zu „Schreiben“. Tipp deinen Text ein oder füge ihn ein.</li>
-        <li><b>In GoodNotes öffnen:</b> Tippe auf „In GoodNotes öffnen“. Wähle im Menü GoodNotes aus.</li>
-        <li><b>Mit KI:</b> Tippe auf „KI-Vorgabe kopieren“. Füge sie in Gemini oder ChatGPT ein und schreib deine Aufgabe dahinter. Tippe unter der Antwort auf das Kopieren-Zeichen. Tippe hier auf „<span class="wide">Kopierten </span>Text einfügen“, dann auf „In GoodNotes öffnen“.</li>
-        <li><b>Als App aufs iPad:</b> In Safari auf Teilen tippen, dann „Zum Home-Bildschirm“. Öffne die App danach immer dort. Safari und die App haben getrennten Speicher.</li>
-        <li><b>Handschrift sichern:</b> Unter „Handschriften“ bei deiner Handschrift auf „Backup speichern“ tippen. Im Menü „In Dateien sichern“ wählen. Diese Datei kann auch ein Freund unter „Backup laden“ öffnen.</li>
-      </ol>
+      <details name="howto" class="more" open>
+        <summary><b style="color:var(--text)">Text schreiben</b></summary>
+        <ol class="steps">
+          <li>Tippe auf „KI-Vorgabe kopieren“, füg sie in ChatGPT oder Gemini ein und schreib deine Aufgabe dahinter. Für ein Foto deiner Mitschrift nimmst du „Meine Notizen abschreiben“.</li>
+          <li>Kopiere die Antwort und tippe hier auf „<span class="wide">Kopierten </span>Text einfügen“. Eigenen Text tippst du einfach ein.</li>
+          <li>Oben links wählst du Fach und Handschrift. Jedes Fach merkt sich Papier und Tinte. Dein eigenes Papier kommt als Foto in die Einstellungen, unter „Eigenes“.</li>
+          <li>Ein Buchstabe gefällt dir nicht? Tippe ihn im Blatt an und tausch ihn aus. Lange drücken kopiert das Blatt, „Als Video“ zeigt, wie es geschrieben wird.</li>
+        </ol>
+        <button data-goto="write">Zum Text</button>
+      </details>
+      <details name="howto" class="more">
+        <summary><b style="color:var(--text)">Arbeitsblatt ausfüllen</b></summary>
+        <ol class="steps">
+          <li>Wähle eine PDF oder Fotos. Mehrere Seiten werden ein Blatt.</li>
+          <li>Tippe auf „Für die KI exportieren“ und wähle ChatGPT, das geht ohne Konto. Auftrag und Blatt stecken zusammen in einem Bild. Füg im Chat nur den kopierten Satz dazu ein.</li>
+          <li>Kopiere die Antwort und tippe hier auf „Antwort einfügen“.</li>
+          <li>Lies alles durch. Mit „Selbst zeichnen“ malst du Pfeile oder Skizzen dazu. Dann tippe auf „PDF teilen“ oder „In GoodNotes öffnen“. Frühere Blätter findest du über „Anderes Blatt“ unter „Zuletzt“.</li>
+        </ol>
+        <button data-goto="sheet">Zum Arbeitsblatt</button>
+      </details>
+      <details name="howto" class="more">
+        <summary><b style="color:var(--text)">Meine Schrift einrichten</b></summary>
+        <ol class="steps">
+          <li>Tippe auf „Hier in der App ausfüllen“. Du schreibst 78 Zeichen in 6 Etappen, zusammen etwa 7 Minuten.</li>
+          <li>Oder tippe auf „Aus GoodNotes-Notizen übernehmen“ und wähle 5 bis 6 eigene Seiten, auch mit Tabellen oder verstreuten Notizen. Die App lernt Buchstaben, Abstände und Strichdicke. Fotografier bei Tageslicht, ohne Schatten.</li>
+          <li>Was noch fehlt, kommt aus einer Muster-Schrift. Nachschreiben kannst du es unter „Alle Zeichen ansehen“. Seltene Zeichen sind freiwillig.</li>
+          <li>Tippe bei deiner Schrift auf „Backup speichern“. Sie liegt sonst nur auf diesem Gerät.</li>
+        </ol>
+        <button data-goto="manage">Zu „Meine Schrift“</button>
+      </details>
+      <details name="howto" class="more">
+        <summary><b style="color:var(--text)">Nach GoodNotes</b></summary>
+        <ol class="steps">
+          <li>Tippe unter dem Blatt auf „In GoodNotes öffnen“ und wähle im Menü GoodNotes.</li>
+          <li>Dort ist alles echte Tinte: Du kannst sie radieren und mit dem Lasso verschieben.</li>
+          <li>Ohne GoodNotes nimmst du „<span class="wide">Als </span>Bild kopieren“ oder „PDF“.</li>
+        </ol>
+      </details>
+      <details name="howto" class="more">
+        <summary><b style="color:var(--text)">Wenn etwas nicht klappt</b></summary>
+        <ul style="margin-bottom:0;padding-left:20px;line-height:1.6">
+          <li><b>Die KI liest das Blatt falsch:</b> Unter „Klappt nicht?“ gibt es den Auftrag als Text und das Blatt als PDF.</li>
+          <li><b>Felder fehlen:</b> Tippe auf „Feld hinzufügen“. Fotografier das Blatt sonst noch einmal von oben, mit allen vier Ecken.</li>
+          <li><b>Die Schrift ist weg:</b> Leg die App in Safari über Teilen und „Zum Home-Bildschirm“ ab und öffne sie nur noch dort, denn Safari speichert getrennt. Mit „Backup laden“ holst du eine gesicherte Schrift zurück.</li>
+          <li><b>Der Text ist weg:</b> Tippe unter dem Textfeld auf die Uhr. Im Verlauf stehen deine letzten Blätter.</li>
+        </ul>
+      </details>
       <button id="howtoClose" class="primary">Fertig</button>
     </div>
   </div>
+  <script>document.getElementById('howto').addEventListener('click', function (e) { if (e.target.closest('[data-goto]')) this.hidden = true; }); // the button leads to its page (main.ts), this window goes</script>
 
   <!-- short tour: an animated mock of the app (src/tour.ts), no video file -->
   <div id="tour" class="overlay" hidden>
@@ -484,12 +593,12 @@ $$x_{1,2} = 3 \pm 2$$
     </div>
   </div>
 
-  <div id="pencil" class="pencil" hidden>
+  <div id="pencil" class="pencil" role="dialog" aria-modal="true" aria-label="Zeichen schreiben" hidden>
     <header class="pencil-bar">
       <button id="pencilClose">Schließen</button>
       <span class="pencil-nav">
         <button id="pencilPrev" aria-label="Vorige Seite">‹</button>
-        <span id="pencilPage" class="muted small"></span>
+        <span class="pencil-count small"><span id="pencilPage"></span><span id="pencilSaved"></span></span>
         <button id="pencilNext" aria-label="Nächste Seite">›</button>
       </span>
       <span class="pencil-nav">
@@ -502,8 +611,8 @@ $$x_{1,2} = 3 \pm 2$$
     </header>
     <div class="pencil-quick">
       <progress id="pencilProgress" max="1" value="0" aria-label="Fortschritt"></progress>
-      <p class="pencil-ask">Schreib <span id="pencilKind"></span> <b id="pencilKey"></b></p>
-      <p class="muted small">So wie immer, auf die blaue Linie. Aufhören geht jederzeit.</p>
+      <p class="pencil-ask" role="status">Schreib <span id="pencilKind"></span> <b id="pencilKey"></b></p>
+      <p class="muted small">Für „<span id="pencilName"></span>“. So wie immer, auf die blaue Linie. Aufhören geht jederzeit.</p>
       <canvas id="pencilRow" aria-hidden="true"></canvas>
       <div class="pencil-opts"><label><input id="pencilAuto" type="checkbox" checked /> Automatisch weiter</label><button id="pencilAll" type="button" class="link">Alle Kästchen zeigen</button></div>
     </div>
@@ -513,16 +622,34 @@ $$x_{1,2} = 3 \pm 2$$
       <li class="g-x"><b>Mittellinie:</b> so hoch wie a, n, o</li>
       <li class="g-out">Weiter oben oder unten nicht: A, h, k · g, p, y</li>
     </ul>
-    <div id="pencilScroll" class="pencil-scroll"><canvas id="pencilCanvas"></canvas></div>
+    <div id="pencilScroll" class="pencil-scroll"><canvas id="pencilCanvas" role="img" aria-label="Schreibfeld"></canvas></div>
     <div id="pencilFew" class="overlay" role="dialog" aria-modal="true" aria-labelledby="pencilFewTitle" hidden>
       <div class="sheet welcome">
         <h2 id="pencilFewTitle"></h2>
-        <p>Im Text steht dafür ein rotes Kästchen. Was du geschrieben hast, bleibt: Den Rest kannst du auch später schreiben.</p>
+        <p id="pencilFewList" class="few-list"></p>
+        <p>Bis du sie schreibst, kommen sie aus einer Muster-Schrift, so groß wie deine. Alles bisher bleibt gespeichert.</p>
         <div class="row"><button id="pencilFewOn" class="primary">Weiter schreiben</button><button id="pencilFewTake">Trotzdem übernehmen</button></div>
+      </div>
+    </div>
+    <div id="pencilEnd" class="overlay" role="dialog" aria-modal="true" aria-labelledby="pencilEndTitle" hidden>
+      <div class="sheet welcome">
+        <h2 id="pencilEndTitle"></h2>
+        <canvas id="pencilEndLine" role="img"></canvas>
+        <p id="pencilEndText"></p>
+        <div class="pencil-end"><button id="pencilEndTake" class="primary">Text in deiner Schrift ansehen</button><button id="pencilEndBack" class="link">Zurück zum letzten Zeichen</button></div>
       </div>
     </div>
   </div>
 
+
+  <!-- before something is gone for good: src/melden.ts -->
+  <div id="ask" class="overlay" hidden>
+    <div class="sheet welcome" role="dialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askText">
+      <h2 id="askTitle"></h2>
+      <p id="askText"></p>
+      <div class="row"><button id="askSave" class="primary">Erst Backup speichern</button><button id="askNo">Abbrechen</button><button id="askGo" class="danger">Löschen</button></div>
+    </div>
+  </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/src/main.ts"></script>

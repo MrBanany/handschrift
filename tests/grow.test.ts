@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { exportBackup, importBackup, loadSet, removeMade, saveMany } from '../src/glyphstore/db';
-import { grow, hand, vary } from '../src/glyphstore/grow';
+import { better, grow, hand } from '../src/glyphstore/grow';
 import type { Variant } from '../src/glyphstore/types';
 import { MORE, isDerived, settle } from '../src/scan/derive';
 import { analyze } from '../src/segmentation/analyze';
@@ -46,19 +46,20 @@ describe('Aus der Handschrift erzeugen', () => {
     expect(made.every(isDerived)).toBe(true);
     real.forEach((v, i) => expect(v.alpha).toEqual(before[i])); // written samples are only read
     const keys = new Set(made.map((v) => v.key)), own = new Set(real.map((v) => v.key));
-    for (const k of 'αβγδελμπσφωΔΣΩéèêñ()?!:+=') expect(keys.has(k), k).toBe(true);
+    for (const k of 'éèêñ()?!:+=≈√') expect(keys.has(k), k).toBe(true);
+    for (const k of 'αβγπσφΔΣΩ∀∇§') expect(keys.has(k), k).toBe(false); // drawn when a text has them, not stored
     for (const k of keys) if (/^[a-zA-Z]$/.test(k)) expect(own.has(k), k).toBe(true);
     expect(keys.has('ç')).toBe(false); // no c written: nothing to put the hook on
     expect(keys.has('.')).toBe(false); // written by the hand itself
     const e = real.find((v) => v.key === 'e')!, accented = made.find((v) => v.key === 'é')!;
     expect(top(accented)).toBeGreaterThan(top(e) + 10);
     expect(ink(accented)).toBeGreaterThan(ink(e) + 40);
-    const pi = made.find((v) => v.key === 'π')!;
-    expect(top(pi)).toBeGreaterThan(35); expect(top(pi)).toBeLessThan(70); // as tall as the hand's small letters
-    expect(made.filter((v) => v.key === 'π')[1].alpha).not.toEqual(pi.alpha);
+    const plus = made.find((v) => v.key === '+')!;
+    expect(top(plus)).toBeGreaterThan(35); expect(top(plus)).toBeLessThan(70); // as tall as the hand's small letters
+    expect(made.filter((v) => v.key === '+')[1].alpha).not.toEqual(plus.alpha);
   });
 
-  it('schreibt griechische Buchstaben so schräg wie die Hand', () => {
+  it('schreibt Zeichen so schräg wie die Hand', () => {
     const lambda = (lean: number) => grow(set(lean)).find((v) => v.key === '|')!, mid = (v: Variant, rows: number[]) => { let s = 0, n = 0; for (const y of rows) for (let x = 0; x < v.w; x++) if (v.alpha[y * v.w + x] >= 128) { s += x; n++; } return s / n; };
     const lean = (v: Variant) => mid(v, [8, 9, 10]) - mid(v, [v.h - 10, v.h - 9, v.h - 8]);
     expect(lean(lambda(0.25)) - lean(lambda(0))).toBeGreaterThan(15);
@@ -76,7 +77,7 @@ describe('Aus der Handschrift erzeugen', () => {
       expect(v.exit).not.toBeNull();
     }
     expect(e1.alpha).not.toEqual(e2.alpha);
-    expect(vary(e, 0, hand(real))!.alpha).toEqual(e1.alpha); // the same again on the next run
+    expect(better(e, 0, hand(real))!.alpha).toEqual(e1.alpha); // the same again on the next run
   });
 
   it('weicht echten Mustern', () => {

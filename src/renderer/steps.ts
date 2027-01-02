@@ -5,11 +5,11 @@ import { BOX, CARD, CORNELL, DIAGRAM, FORM, FRAC, HEAD, INDENT, MAP, NOTE, PLOT,
 export interface Step { tokens: string[]; start: number; eq: number; op: number; depth: number[] }
 
 const REL = /^(?:[=≈<>≤≥≠≡≙]|\uF709hat\uF70A=\uF70B)$/, ARROW = /[⇔⇒→↔]$/, SIGN = /^[+\-–±∓]$/, TIMES = /^[·×*:÷]$/;
-const LABEL = /^(?:\(?(?:[IVX]{1,4}|\d{1,2}|[a-z])[a-z']?\)|\(?[IVX]{1,4}'{0,2}\)?[:.]?)$/;
+const LABEL = /^(?:\(?(?:[IVX]{1,4}|\d{1,2}|[a-z])[a-z']?\)|\(?[IVX]{1,4}'{0,2}\)?[:.]?|\d{1,2}\.)$/;
 const FUNCTION = /^(?:sin|cos|tan|log|lim|max|min|exp|det|arc\p{L}+|ggT|kgV)$/u;
 const SPECIAL = new RegExp(`[${[BOX[0], ...CARD, NOTE, ...CORNELL, ...TABLE, PLOT[0], RECHNEN[0], DIAGRAM[0], MAP[0], STRUCT[0], HEAD].join('')}]`);
-const CODE = /["#]|\p{L}{2,}_\p{L}{2,}|;$|[+\-*/]=|^(?:let|const|var|int|for|if|while|return)\b/u; // program code keeps its own places
-const PROGRAM = /^(?:print|input|def|return|import|console|System|else|elif)\b|^(?:for|if|while)\b.*[:{]$|\p{L}{2,}_\p{L}{2,}|^(?:let|const|var|int)\b/u;
+const CODE = /["#]|\p{L}{2}_\p{L}{2}|;$|[+\-*/]=|^(?:let|const|var|int|for|if|while|return)\b/u; // program code keeps its own places
+const PROGRAM = /^(?:print|input|def|return|import|console|System|else|elif)\b|^(?:for|if|while)\b.*[:{]$|\p{L}{2}_\p{L}{2}|^(?:let|const|var|int)\b/u;
 /** A line that only a program has: the lines around it are program code too, however much they look like a calculation. */
 export const isProgram = (line: string) => PROGRAM.test(line.trim());
 const OVER = new RegExp(`^${FORM[0]}over${FORM[1]}([=≈<>≤≥])${FORM[1]}[^${FORM[0]}${FORM[2]}]*${FORM[2]}$`); // "=" with "I.V." over it is an equals sign too

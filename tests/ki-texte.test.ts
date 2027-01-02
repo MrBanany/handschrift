@@ -65,7 +65,7 @@ describe('AI answer details', () => {
     expect(words('gpt_latex_pfeile')).toBe('a > 0 ⇔ f ist steigend\nA ↔ B, x ← y\nx ≥ 0 und y ≤ 1\nVektor AB = (1; 2)\n∫∫_A f dA und ∫_C F · ds');
   });
   it('Markdown: escapes, setext and closing-hash headings, italic inside a word', () => {
-    expect(c('markdown_escapes')).toBe('5 * 3 = 15\n1. Platz: Anna\nPreis - Rabatt = Endpreis\na₁ und 50% und R&D');
+    expect(c('markdown_escapes')).toBe('5 · 3 = 15\n1. Platz: Anna\nPreis - Rabatt = Endpreis\na₁ und 50% und R&D');
     expect(c('setext_ueberschrift')).toBe('\u0006\u0002Zusammenfassung\u0003\n\nDie Zelle ist die kleinste Einheit des Lebens.\n\n\u0006\u0002Aufbau\u0003\n\n• Zellmembran');
     expect(c('fett_im_wort')).toContain('Zellplasma');
   });

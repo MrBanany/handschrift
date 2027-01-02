@@ -57,7 +57,7 @@ describe('Gemini answers', () => {
   });
   it('writes aligned/display maths, limits, integrals and \\mid without leftovers', () => {
     const out = plain(GEMINI.gemini_mathe_funktion);
-    expect(out).toContain('S(2 | -1)');
+    expect(out).toContain('S(2|-1)');
     expect(out).toContain('x₁,₂');
     expect(flat(clean(GEMINI.gemini_mathe_funktion, has)).replace(/\u0010/g, ' ')).toContain('lim(x → ∞) f(x) = ∞');
     expect(out).not.toMatch(/\\|begin|aligned|mathbb/);

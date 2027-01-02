@@ -15,7 +15,8 @@ export interface Guide { title: string; why: string; steps: string[]; copyLink: 
 export function installGuide(ua: string, platform: string, maxTouchPoints: number): Guide | null {
   const iPad = /iPad/.test(ua) || (platform === 'MacIntel' && maxTouchPoints > 1), iOS = iPad || /iPhone|iPod/.test(ua), android = /Android/.test(ua);
   if (!iOS && !android) return null;
-  const why = 'Dann startet sie wie eine richtige App, auch ohne Internet. Mach das am besten zuerst, denn die App dort merkt sich ihre Handschriften getrennt vom Browser.';
+  const why = android ? 'Dann startet sie wie eine richtige App, auch ohne Internet.' // Chrome and the installed app share their storage, Safari and the home screen do not
+    : 'Mach das vor dem Schreiben: Die App dort merkt sich deine Schrift getrennt vom Browser. Sonst schreibst du alles zweimal.';
   if (/Instagram|FBAN|FBAV|musical_ly|Bytedance|TikTok|trill/i.test(ua)) { // the browser inside another app can't do it
     const browser = iOS ? 'Safari' : 'Chrome';
     return { title: `Öffne die Seite in ${browser}`, why: 'Du bist gerade im Browser einer anderen App. Dort geht vieles nicht, zum Beispiel das Öffnen in GoodNotes.', copyLink: true,

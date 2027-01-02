@@ -65,10 +65,10 @@ describe('Einlesen: Fotos und Härtefälle', () => {
 
   it('falsche Datei: verständliche Meldung statt Müll', () => {
     const white: Raster = { data: new Uint8ClampedArray(W * H * 4).fill(255), width: W, height: H };
-    expect(() => extractPage(white)).toThrow('Passermarken nicht gefunden');
+    expect(() => extractPage(white)).toThrow('schwarzen Ecken der Vorlage fehlen');
     const noise = new Uint8ClampedArray(W * H * 4);
     for (let i = 0; i < noise.length; i += 4) { const v = (i * 2654435761) % 7 < 2 ? 0 : 255; noise.fill(v, i, i + 3); noise[i + 3] = 255; }
-    expect(() => extractPage({ data: noise, width: W, height: H })).toThrow(/Passermarken|Seitenkennung/);
+    expect(() => extractPage({ data: noise, width: W, height: H })).toThrow(/schwarzen Ecken|aktuellen Vorlage/);
   }, 60_000);
 
   it('doppelt importiert: dieselben Proben ersetzen sich, nichts wird doppelt', async () => {

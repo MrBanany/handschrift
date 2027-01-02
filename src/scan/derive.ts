@@ -11,10 +11,11 @@ export const MORE = `${MADE}more:`; // no character's own name begins like this
 export const isDerived = (v: { src: string }) => v.src.startsWith(MADE);
 /** Put-together samples only fill a gap: as soon as the writer's own sample of a character is there, they step back. (And return when it is deleted.) */
 export function settle<T extends { src: string; key: string }>(vs: T[]): T[] {
-  const real = new Map<string, number>();
+  const real = new Map<string, number>(), more = new Map<string, number>();
   for (const v of vs) if (!isDerived(v)) real.set(v.key, (real.get(v.key) ?? 0) + 1);
-  // further samples made from a written letter (glyphstore/grow) stay while there are only one or two written ones, and never stand alone
-  return vs.filter((v) => !isDerived(v) || (v.src.startsWith(MORE) ? [1, 2].includes(real.get(v.key) ?? 0) : !real.has(v.key)));
+  // further samples made from a written letter (glyphstore/grow) fill up to three, so each written one pushes one out, and never stand alone
+  const room = (key: string) => { const n = real.get(key) ?? 0, m = (more.get(key) ?? 0) + 1; more.set(key, m); return n > 0 && n + m <= 3; };
+  return vs.filter((v) => !isDerived(v) || (v.src.startsWith(MORE) ? room(v.key) : !real.has(v.key)));
 }
 
 /** One connected piece of ink with M empty px around it. Bounds of the ink in px: x from the sample's left edge, y from the baseline (up is negative). n: size. */
@@ -123,7 +124,10 @@ export function derive(have: Variant[]): Variant[] {
     .map((p) => dotsOf(p)).filter((d) => d.up > -0.5 * xh && d.up < 1.4 * xh));
   /** No umlaut to learn from: the dots of two i, as far apart as most people set them. */
   const fromI = (): Dots[] => {
-    const l = typical(parts('ij').filter((p) => p.marks.length === 1 && Math.max(wide(p.marks[0]), tall(p.marks[0])) < 0.5 * xh).map((p) => dotsOf(p)));
+    const all = typical(parts('ij').filter((p) => p.marks.length === 1 && Math.max(wide(p.marks[0]), tall(p.marks[0])) < 0.5 * xh).map((p) => dotsOf(p)));
+    // a heavy dot beside a mere speck looks wrong: only dots like the clearest one go together
+    const off = (d: Dots) => Math.abs(Math.log(d.inks[0].n / (2.2 * (d.pen || 5) ** 2))), best = [...all].sort((a, b) => off(a) - off(b))[0];
+    const l = all.filter((d) => Math.max(d.inks[0].n / best.inks[0].n, best.inks[0].n / d.inks[0].n) < 1.8);
     return l.map((a, n) => {
       const b = l[(n + 1) % l.length], gap = Math.max(0.46 * xh, (wide(a.inks[0]) + wide(b.inks[0])) / 2 + 0.14 * xh), d = (a.up - b.up) / 4;
       return { inks: [at(a.inks[0], 0, -d), at(b.inks[0], gap, d)], dx: (a.dx + b.dx) / 2, up: (a.up + b.up) / 2, pen: (a.pen + b.pen) / 2 };

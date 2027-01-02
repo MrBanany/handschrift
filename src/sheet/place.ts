@@ -2,7 +2,7 @@ import { inkStrokes, type InkStroke } from '../export/goodnotes';
 import type { Variant } from '../glyphstore/types';
 import { clean } from '../renderer/clean';
 import { layout, type Settings } from '../renderer/layout';
-import { FRAC } from '../renderer/markers';
+import { FRAC, RECHNEN } from '../renderer/markers';
 import type { Spot } from './detect';
 
 /** The chosen handwriting and how it is set. */
@@ -23,10 +23,13 @@ function extent(strokes: InkStroke[]) {
   return { x0, x1, y0, y1 };
 }
 
+/** In a field these are signs and numbers, not the marks of a quote or a list: ">", "> 5", "- 3", "+ 4". */
+const signs = (t: string) => t.replace(/^([ \t]*)>[ \t]*/gm, '$1$$>$$ ').replace(/^([ \t]*[-+])[ \t]+(?=\d[\d.,/ ]*$)/gm, '$1').trim();
+
 /** Writes an answer into a field: as big as usual, smaller if it has to be, never over the edge (only a cross sticks out of its box a little, like a real one). fits = false: no strokes, it is too long. max: biggest small letters (mm). */
 export function place(text: string, f: Spot, pen: Pen, seed = 1, max = pen.s.xh): Written {
   const has = (c: string) => pen.lib.has(c), cross = isTick(f) && text.trim().length === 1, pad = f.rows ? 0.4 : cross ? -0.5 : Math.min(1.5, 0.1 * Math.min(f.w, f.h)), W = f.w - 2 * pad, H = f.h - 2 * pad, pitch = f.rows ? f.h / f.rows : 0;
-  const all = clean(text, has), line = clean(text.trim().replace(/([^\s.,;:!?])\s*\n\s*/g, '$1, ').replace(/\s*\n\s*/g, ' '), has); // line: for a field with a single one
+  const all = clean(signs(text), has).replace(new RegExp(`\\n{2,}(?=${RECHNEN[0]})|(?<=${RECHNEN[1]})\\n{2,}`, 'g'), '\n') /* a calculation has air of its own */, line = clean(signs(text).replace(/([^\s.,;:!?])\s*\n\s*/g, '$1, ').replace(/\s*\n\s*/g, ' '), has); // line: for a field with a single one
   let missing: string[] = [];
   const least = Math.min(f.h, pitch || f.h) < 5.5 ? 1 : MIN_XH;
   for (let xh = Math.max(least, cross ? 0.8 * H : Math.min(max, pitch ? 0.4 * pitch : 0.55 * H)); ; xh = Math.max(least, 0.94 * xh)) {
@@ -38,8 +41,10 @@ export function place(text: string, f: Spot, pen: Pen, seed = 1, max = pen.s.xh)
       if (!strokes.length) return { strokes: [], missing, fits: true, xh };
       const w = e.x1 - e.x0, h = e.y1 - e.y0;
       const up = f.rows === 1 && line.includes(FRAC[0]) ? Math.max(LIFT, e.y1 - f.h + LIFT) : f.rows ? LIFT : 0; // a fraction stands on the line with its lower half, too
-      if (w > W || (f.rows ? e.y0 - up < -0.8 || e.y1 - up > f.h + Math.max(HANG, 1.05 * xh) : h > H)) continue;
-      const free = W - w, dx = pad - e.x0 + (!f.rows && f.w < 26 ? free / 2 : Math.min(free / 2, f.rows === 1 ? 1.5 : 0.5));
+      if (w > W || (f.rows ? e.y0 - up < -0.8 || e.y1 - up > f.h + Math.max(HANG, 1.6 * xh) : h > H)) continue;
+      // a calculation on squared paper: moved by whole squares only, so that every digit stays in its own
+      const sq = f.squared && all.includes(RECHNEN[0]) ? pitch / 2 : 0, back = sq && -sq * Math.max(0, Math.ceil((e.x1 - f.w) / sq));
+      const free = W - w, dx = sq && e.x0 + back > -0.5 ? back : pad - e.x0 + (!f.rows && f.w < 26 ? free / 2 : Math.min(free / 2, f.rows === 1 ? 1.5 : 0.5));
       const dy = f.rows ? -up : pad - e.y0 + (r.pages[0].lines.length === 1 && f.h < 18 ? (H - h) / 2 : Math.min((H - h) / 2, 1));
       return { strokes: strokes.map((s) => ({ ...s, pts: s.pts.map(([x, y]): [number, number] => [x + dx, y + dy]) })), missing, fits: true, xh };
     }

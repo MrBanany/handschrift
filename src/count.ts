@@ -8,8 +8,8 @@ export function count(path: string, title: string) {
 }
 
 /** Exports: which kind and how many pages (10 and more together, so the dashboard stays readable). */
-export function countExport(kind: 'goodnotes' | 'pdf' | 'bild', pages: number) {
-  const label = { goodnotes: 'GoodNotes', pdf: 'PDF', bild: 'Bild kopiert' }[kind];
+export function countExport(kind: 'goodnotes' | 'pdf' | 'bild' | 'video', pages: number) {
+  const label = { goodnotes: 'GoodNotes', pdf: 'PDF', bild: 'Bild kopiert', video: 'Video' }[kind];
   count(`export-${kind}`, `Export: ${label}`);
   count(`export-seiten-${pages >= 10 ? '10-und-mehr' : pages}`, `Export: ${pages >= 10 ? '10 und mehr Seiten' : pages === 1 ? '1 Seite' : `${pages} Seiten`}`);
   count('text-erzeugt', 'Text in Handschrift erzeugt');

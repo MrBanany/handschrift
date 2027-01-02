@@ -146,7 +146,7 @@ describe('clean pasted AI text', () => {
   });
   it('keeps tables without outer pipes too, and writes one with a single or too many columns as lines', () => {
     expect(clean('| A |\n|---|\n| 1 |', () => true)).not.toContain('\uF707');
-    expect(clean(`|${'x|'.repeat(13)}\n|${'-|'.repeat(13)}\n|${'1|'.repeat(13)}`, () => true)).not.toContain('\uF707');
+    expect(clean(`|${'x|'.repeat(14)}\n|${'-|'.repeat(14)}\n|${'1|'.repeat(14)}`, () => true)).not.toContain('\uF707');
     expect(clean('| A | **B** |\n|:-:|-|\n| 1 |\n| 1 | 2 | 3 |', () => true)).toBe('A \uF707 B \uF708\n1 \uF707 \uF708\n1 \uF707 2 3 \uF708'); // missing and surplus cells
     expect(clean('Stoff | Formel\n--- | :---:\nWasser | H2O\nSalz | NaCl |\nDanach', () => true)).toBe('Stoff \uF707 Formel \uF708\nWasser \uF707 H₂O \uF708\nSalz \uF707 NaCl \uF708\nDanach');
     expect(clean('x |-3 und a | b\nkeine Tabelle', () => true)).toBe('x | -3 und a | b\nkeine Tabelle');

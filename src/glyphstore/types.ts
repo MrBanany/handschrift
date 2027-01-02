@@ -1,3 +1,5 @@
+import type { PenStroke } from '../import/ink';
+
 /** Stroke anchor in glyph pixel space (MM px/mm). dx/dy: pen direction (unit). w: local stroke width (px). */
 export interface Anchor { x: number; y: number; dx: number; dy: number; w: number }
 
@@ -17,4 +19,5 @@ export interface GlyphMeta {
   prof?: { l: (number | null)[]; r: (number | null)[] };
 }
 
-export interface Variant extends GlyphMeta { alpha: Uint8Array; set?: string }
+/** ink: the strokes the pen really made (glyph px, the first pixel covers 0..1, in writing order), if they are known. Always the same ink as alpha: who changes one changes or drops the other. */
+export interface Variant extends GlyphMeta { alpha: Uint8Array; set?: string; ink?: PenStroke[] }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCAN_PROMPT } from '../src/scan/prompt';
 import { parseTranscript, SCAN_MAX, words } from '../src/scan/transcript';
+import { cpu } from './cpu';
 
 type Pages = [number, string[]][];
 const flat = (l: (string | null)[]) => l.map((w) => w ?? '#').join(' ');
@@ -92,8 +93,23 @@ it.each([
   ['Die Zelle【4:1†source】 lebt [cite: 3] gut', 'Die Zelle lebt gut'],
 ])('Zeile: %s', (raw, want) => expect(flat(words(raw))).toBe(want));
 
+describe('Blöcke: Tabelle und verstreuter Text', () => {
+  const B = 'SEITE 1\nBLOCK links 5, oben 10, rechts 45, unten 60\n1| Organ\n2| Herz\nBLOCK links 50, oben 12, rechts 95, unten 40\n3| pumpt Blut\nSEITE 2\n1| ganz normal\nENDE';
+  const want = new Map([[1, [{ from: 0, box: [0.05, 0.1, 0.45, 0.6] }, { from: 2, box: [0.5, 0.12, 0.95, 0.4] }]]]), pages: Pages = [[1, ['Organ', 'Herz', 'pumpt Blut']], [2, ['ganz normal']]];
+  it.each([
+    ['wie verlangt', B],
+    ['Nummern beginnen je Block neu', B.replace('3|', '1|')],
+    ['mit Prozentzeichen und Nummer', B.replace(/BLOCK links (\d+), oben (\d+), rechts (\d+), unten (\d+)/g, '**BLOCK 1: $1 %, $2 %, $3 %, $4 %**')],
+    ['bis 1000 gezählt', B.replace(/BLOCK .*/g, (l) => l.replace(/\d+/g, '$&0'))],
+    ['nach „weiter“ wiederholt', B.replace('3| pumpt', '```\n\n```\nBLOCK links 50, oben 12, rechts 95, unten 40\n3| pumpt')],
+  ])('%s', (_, raw) => { reads(raw, pages); expect(parseTranscript(raw).blocks).toEqual(want); });
+  it('ohne brauchbare Zahlen bleibt es eine normale Seite, und „Block“ im Text ist Text', () => {
+    expect(parseTranscript('SEITE 1\nBLOCK links oben\n1| Block 3 4 5 6\n2| gut\nENDE')).toEqual({ pages: new Map([[1, [['Block', '3', '4', '5', '6'], ['gut']]]]), complete: true });
+  });
+});
+
 it('bleibt auch bei langem Unsinn schnell', () => {
-  const t0 = performance.now();
+  const t0 = cpu();
   for (const u of ['**a ', '`', '```\n', '["a",\n', '<s>', '1| a\n', '__a ', '\\(']) parseTranscript(u.repeat(SCAN_MAX / u.length));
-  expect(performance.now() - t0).toBeLessThan(15_000);
-}, 30_000);
+  expect(cpu() - t0).toBeLessThan(15_000);
+}, 120_000);

@@ -77,14 +77,15 @@ function paint(strokes: Ink[], grow = 0) {
     for (let y = Math.max(0, Math.floor((Math.min(ay, by) - r) * PX)); y <= Math.min(H - 1, (Math.max(ay, by) + r) * PX); y++) {
       for (let x = Math.max(0, Math.floor((Math.min(ax, bx) - r) * PX)); x <= Math.min(W - 1, (Math.max(ax, bx) + r) * PX); x++) {
         const px = (x + 0.5) / PX - ax, py = (y + 0.5) / PX - ay, u = l ? Math.max(0, Math.min(1, (px * dx + py * dy) / l)) : 0;
-        if (Math.hypot(px - u * dx, py - u * dy) <= r) bmp[y * W + x] = 1;
+        if ((px - u * dx) ** 2 + (py - u * dy) ** 2 <= r * r) bmp[y * W + x] = 1;
       }
     }
   }
   return bmp;
 }
-const area = (b: Uint8Array) => b.reduce((n, v) => n + v, 0);
-const outside = (a: Uint8Array, b: Uint8Array) => a.reduce((n, v, i) => n + (v && !b[i] ? 1 : 0), 0);
+// plain loops: four million pixels, several times per sheet
+const area = (b: Uint8Array) => { let n = 0; for (let i = 0; i < b.length; i++) n += b[i]; return n; };
+const outside = (a: Uint8Array, b: Uint8Array) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] && !b[i]) n++; return n; };
 /** A single straight line; the file repeats the last point where the format needs pairs. */
 const straight = (s: { pts: Pt[] }) => s.pts.length === 2 || (s.pts.length === 3 && s.pts[1].every((v, i) => v === s.pts[2][i]));
 const same = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 0.005);

@@ -6,7 +6,7 @@ export { BOX, FRAC } from './markers'; // the codes live in markers.ts
 const SYMBOL: Record<string, string> = { __proto__: null as never,
   cdot: '·', times: '×', div: '÷', pm: '±', mp: '∓', approx: '≈', sim: '~', neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥',
   infty: '∞', int: '∫', sum: 'Σ', pi: 'π', Delta: 'Δ', delta: 'δ', alpha: 'α', beta: 'β', gamma: 'γ', lambda: 'λ', mu: 'μ', rho: 'ρ', sigma: 'σ',
-  Sigma: 'Σ', omega: 'ω', Omega: 'Ω', theta: 'θ', varphi: 'φ', phi: 'φ', degree: '°', circ: '°', percent: '%',
+  Sigma: 'Σ', omega: 'ω', Omega: 'Ω', theta: 'θ', varphi: 'φ', phi: 'φ', degree: '°', circ: '∘', percent: '%',
   to: '→', rightarrow: '→', longrightarrow: '⟶', Longrightarrow: '⟹', leftarrow: '←', Rightarrow: '⇒', implies: '⇒', Leftrightarrow: '⇔', iff: '⇔',
   cap: '∩', cup: '∪', subset: '⊂', in: '∈', forall: '∀', exists: '∃', equiv: '≡', perp: '⊥', emptyset: '∅', varnothing: '∅', epsilon: 'ε', varepsilon: 'ε', tau: 'τ', eta: 'η', nu: 'ν', kappa: 'κ',
   displaystyle: '', textstyle: '', limits: '', nolimits: '', big: '', Big: '', bigl: '', bigr: '', Bigl: '', Bigr: '',
@@ -14,10 +14,10 @@ const SYMBOL: Record<string, string> = { __proto__: null as never,
   checkmark: '✓', mapsto: '→', lbrace: '{', rbrace: '}', hline: '', therefore: '∴', because: '∵', angle: '∠', partial: '∂', nabla: '∇', psi: 'ψ', chi: 'χ', xi: 'ξ', zeta: 'ζ', triangle: 'Δ', parallel: '||',
   prime: "'", quad: ' ', qquad: ' ', mid: '|', ll: '<<', gg: '>>', propto: '~', land: '∧', lor: '∨', neg: '¬', cdotp: '·', ast: '*', colon: ':',
   leftrightarrow: '↔', rightleftharpoons: '⇌', uparrow: '↑', downarrow: '↓', nearrow: '↗', searrow: '↘', cdots: '...', ldots: '...', dots: '...', dotsc: '...', dotsb: '...', vdots: '⋮', ddots: '⋱',
-  notin: '∉', subseteq: '⊆', supseteq: '⊇', supset: '⊃', subsetneq: '⊂', ni: '∋', nexists: '∄', wedge: '∧', vee: '∨', lnot: '¬', setminus: '∖', smallsetminus: '∖', cong: '≅', simeq: '≈', doteq: '≐', nparallel: '∦',
+  notin: '∉', subseteq: '⊆', supseteq: '⊇', supset: '⊃', subsetneq: '⊂', ni: '∋', backslash: '∖', nexists: '∄', wedge: '∧', vee: '∨', lnot: '¬', setminus: '∖', smallsetminus: '∖', cong: '≅', simeq: '≈', doteq: '≐', nparallel: '∦',
   prod: '∏', bigcup: '∪', bigcap: '∩', Phi: 'Φ', Gamma: 'Γ', Lambda: 'Λ', Psi: 'Ψ', Theta: 'Θ', Pi: '∏', Xi: 'Ξ', iota: 'ι', vartheta: 'θ', varrho: 'ρ',
   langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉', lvert: '|', rvert: '|', vert: '|', lVert: '||', rVert: '||', Vert: '||', lbrack: '[', rbrack: ']',
-  lt: '<', gt: '>', leqq: '≤', geqq: '≥', nless: '≮', bmod: 'mod', top: 'T', ell: 'l', hbar: 'ħ', bullet: '·', star: '*', square: '□', Box: '□', oplus: '⊕', rightleftarrows: '⇌', leftrightharpoons: '⇌', textdegree: '°', ohm: 'Ω', blacksquare: '□', qed: '□', hookrightarrow: '→', longmapsto: '→', gets: '←', impliedby: '⇐', Leftarrow: '⇐', triangleq: '≙', measuredangle: '∠', sphericalangle: '∠', bigtriangleup: 'Δ', colonqq: ':=', euro: '€',
+  lt: '<', gt: '>', leqq: '≤', geqq: '≥', nless: '≮', bmod: 'mod', top: 'T', ell: 'l', hbar: 'ħ', bullet: '·', star: '*', square: '□', Box: '□', oplus: '⊕', rightleftarrows: '⇌', leftrightharpoons: '⇌', textdegree: '°', ohm: 'Ω', blacksquare: '□', qed: '□', lightning: '↯', sharp: '♯', flat: '♭', natural: '♮', female: '♀', male: '♂', hookrightarrow: '→', longmapsto: '→', gets: '←', impliedby: '⇐', Leftarrow: '⇐', triangleq: '≙', measuredangle: '∠', sphericalangle: '∠', bigtriangleup: 'Δ', colonqq: ':=', euro: '€',
 };
 
 // Element symbols, so "H2O" or "C6H12O6" get subscripts but "A4" or "MP3" do not.
@@ -174,12 +174,13 @@ function environments(t: string): string {
         if (open === '\\{' && close !== '.') return m;
         return grid({ '(': 'p', '[': 'b', '|': 'v', '\\|': 'V', '\\{': 'c' }[open]!, env === 'aligned' ? b.replace(/&/g, ' ') : b, bars(spec));
       })
-      .replace(MATRIX, (_, k: string, b: string) => grid(k === 'B' ? 'b' : k || 'm', b))
+      .replace(MATRIX, (m, k: string, b: string) => (k ? grid(k === 'B' ? 'b' : k, b) : m))
       .replace(CASES, (_, b: string) => grid('c', b))
       .replace(BESIDE, (m, k: string, n: string, cells: string, _env: string, b: string) => { // one more column, outside the bracket (kind P, B)
         const c = cells.split(FORM[1]).slice(1), rows = c.length / +n, ops = b.split(ROW).map((r) => r.replace(/&/g, ' ').replace(/^(?:\s|\\[,;: ])*\|/, ''));
         return ops.length > rows && ops.slice(rows).some((o) => o.trim()) ? m : form(k.toUpperCase() + (+n + 1), ...Array.from({ length: rows }, (_, i) => [...c.slice(i * +n, (i + 1) * +n), ops[i] ?? '']).flat());
       })
+      .replace(MATRIX, (_, _k: string, b: string) => grid('m', b)) // behind BESIDE: an array of row steps keeps its empty rows
       // aligned equations one per line
       .replace(LINES, (_, _k: string, spec: string | undefined, b: string) => b.split(ROW).map((r) => r.split('&').map((c, k, all) => (k && bars(spec).some((at, n) => at - n === k) && all.slice(k).some((x) => x.trim()) && !/^\s*(?:\||\\mid)/.test(c) ? '| ' : '') + c.trim()).filter(Boolean).join(' ')).filter(Boolean).join('\n'));
   }
@@ -222,7 +223,9 @@ function unicode(t: string): string {
 }
 
 /** Two equations side by side in one display formula, only \qquad between them: one below the other, or they run together. */
-const apart = (t: string) => t.replace(/^(?!.*(?:\uF709|\\\(|\\boxed|\\underline|(?<!\$)\$(?!\$)))([^|\n]*=[^|\n]*[^,;\s|\n])(?<!\\text\{[^{}]*\})\s*\\qquad(?!\s*\\(?:text|quad|qquad))\s*(?=[^|=\n]*=)/gm, '$1\n');
+const apart = (t: string) => t.replace(/^(?!.*(?:\uF709|\\\(|\\boxed|\\underline|(?<!\$)\$(?!\$)))([^|\n]*=[^|\n]*[^,;\s|\n])(?<!\\text\{[^{}]*\})\s*\\qquad(?!\s*\\(?:text|quad|qquad))\s*(?=[^|=\n]*=)/gm, '$1\n')
+  // and a reaction with its energy behind it: 2 H₂O ΔH = … read as one more thing that comes out
+  .replace(/^([^|\n]*(?:\\(?:long|x)?right(?:arrow|leftharpoons)|->|<=>|[→⟶⇌])[^|\n]*[^,;\s|\n])\s*\\q?quad\s*(?=(?:\\Delta|[Δ∆])[^|=\n]*=)/gm, '$1\n');
 
 // ^{238}_{92}U, {}_{92}^{238}\text{U}, ²³⁸₉₂U: two numbers in front of a symbol (never behind one: x^2_1, \int^2_0)
 const SIDE = '\\s*(?:\\{\\s*([+-]?\\d+)\\s*\\}|(\\d))';
@@ -237,6 +240,7 @@ export function latex(text: string): string {
   let t = unicode(nuclides(apart(environments(text
     // the chat's \[ … \] that lost its backslashes on the way: a bracket alone on a line before and after the formula
     .replace(/^[ \t]*\[[ \t]*\n((?:(?![ \t]*[[\]][ \t]*$).*\n){1,12}?)[ \t]*\][ \t]*$/gm, (m, b: string) => (/\\[a-z]|[=^_]/i.test(b) ? b.trim() : m))))))
+    .replace(/(?<=[a-df-zA-Z)}\]])\^(\d)(?=\p{L})/gu, '^{$1}').replace(/(?<=(?<![\p{L}\\])\p{L}|[)}\]])_(\d)(?=\p{L})/gu, '_{$1}') // x^2y, (…)^2dx, x_1y_1: TeX raises one sign only; e^2x may be meant as e^(2x)
     .replace(/_\{?\s*(?:\\(?:text|mathrm)\{)?(\((?:s|l|g|aq)\))\}{0,2}/g, '$1') // H_2O_{(l)}: the state stands on the line
     .replace(/(?<=[\p{L})}])(\^(?:\{[^{}]*\}|[\d+-]))(_(?:\{(?:[^{}]|\{[^{}]*\})*\}|\d))/gu, '$2$1') // E^0_{Anode}, SO^{2-}_4: what is lowered first, as at x_1^2
     .replace(/\\(?:neg|lnot)\s+/g, '¬').replace(/\\Delta\s+(?=[A-Za-z])/g, 'Δ').replace(/\^\{?\\(?:ominus|minuso|plimsoll)\}?/g, '°')
@@ -248,13 +252,13 @@ export function latex(text: string): string {
     .replace(/(?<=\S[ \t]+)(?:--[ \t]?([^\s>|-]{1,12})[ \t]?--+>|--+>[ \t]?\|([^|\n]{1,12})\|)(?=[ \t]*\S)/g, (_, a?: string, b?: string) => over(a ?? b!)) // A --0,3--> B, A -->|0,3| B
     .replace(/\\mathbb\s*\{?([NZQRC])(?![A-Za-z])\}?|\\([NZQRC])(?![A-Za-z])/g, (_, a?: string, b?: string) => 'ℕℤℚℝℂ'['NZQRC'.indexOf(a ?? b!)])
     .replace(/\\not\s*(\\in(?![A-Za-z])|∈|=|\\subset(?![A-Za-z])|\\exists)/g, (_, s: string) => ({ '=': '≠', '\\subset': '⊄', '\\exists': '∄' })[s] ?? '∉')
-    .replace(/\\textcolor\{[^{}]*\}(?=\{)/g, '\\text').replace(/\\color\{[^{}]*\}|\\(?:hspace|vspace|phantom)\*?\{[^{}]*\}|\\right\./g, '')
+    .replace(/\\require\{[^{}]*\}/g, '').replace(/\\(?:text)?color\{[^{}]*\}(?=\{)/g, '\\text').replace(/\\color\{[^{}]*\}|\\(?:hspace|vspace|phantom)\*?\{[^{}]*\}|\\right\./g, '')
     .replace(/\\pmod\{([^{}]*)\}/g, ' (mod $1)').replace(/\\substack\{([^{}]*)\}/g, (_, x: string) => x.replace(/\\\\/g, ', '))
     .replace(/\\operatorname\*/g, '\\operatorname').replace(/\\(?:mathrm|mathbf|mathit|text|operatorname)\s+(?=[A-Za-z\\])/g, '')
     .replace(/\$\$|\\\[|\\\]/g, ' ')
     .replace(/\\\(\s*|\s*\\\)/g, '') // ChatGPT's inline math: no gap before the comma after it
     .replace(/\{,\}/g, ',') // German decimal comma: 9{,}81
-    .replace(/\\([%&#_$*.=+~-])/g, '$1') // Gemini escapes these: 20\%, \$5, R\&D; Markdown ones too: 5 \* 3, 1\. Platz
+    .replace(/\\([%&#_$*.=+~-])/g, (_, c: string) => (c === '$' ? '＄' : c)) // Gemini escapes these: 20\%, \$5 (＄ until clean() has found the formulas), R\&D; Markdown ones too: 5 \* 3, 1\. Platz
     .replace(/\\\{/g, LIT_BRACE[0]).replace(/\\\}/g, LIT_BRACE[1]) // \{1, 2\}: literal braces, turned back at the end
     .replace(/\\(?:label|eqref|ref)\{[^{}]*\}|\\(?:nonumber|notag)\b/g, '').replace(/\\tag\*?\{([^{}]*)\}/g, ' ($1)') // equation numbers: (1) stays, as text refers to it
     .replace(/[½¼¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, (c) => { const [a, b] = VULGAR[c]; return FRAC[0] + a + FRAC[1] + b + FRAC[2]; })
@@ -267,11 +271,13 @@ export function latex(text: string): string {
     .replace(/\\num\{([^{}]*)\}/g, (_, n: string) => num(n))
     .replace(/\\[hv]?phantom\{[^{}]*\}/g, '') // | \sqrt{\phantom{x}}: only the sign
     .replace(/\\(?:limits|nolimits)(?![A-Za-z])/g, '') // \lim\limits_{n\to\infty}: before the limit rule below
-    .replace(/\\(?:frac|dfrac|tfrac|cfrac)(\d)(\d)/g, '\\frac{$1}{$2}').replace(/\\sqrt(\d)/g, '\\sqrt{$1}') // \frac12, \sqrt2
+    // \frac12, \frac1n, \frac1{x}, \frac\pi2, \sqrt2, \sqrt x
+    .replace(/\\[dtc]?frac(?:\s*(\d|\\[A-Za-z]+(?![A-Za-z{]))|\s+([A-Za-z]))/g, (_, a?: string, b?: string) => `\\frac{${a ?? b}}`).replace(/(\\[dtc]?frac\{(?:[^{}]|\{[^{}]*\})*\})\s*(\d|[A-Za-z]|\\[A-Za-z]+(?![A-Za-z{]))/g, '$1{$2}')
+    .replace(/\\sqrt(?:\s*(\d|\\[A-Za-z]+(?![A-Za-z{]))|\s+([A-Za-z]))/g, (_, a?: string, b?: string) => `\\sqrt{${a ?? b}}`)
     .replace(/_\\(?:text|mathrm|textrm)\{([^{}]*)\}/g, '_{$1}') // E_\text{pot}
     .replace(new RegExp(`\\\\(${ACCENTS})(?![A-Za-z])\\s*(\\\\[A-Za-z]+(?![A-Za-z{])|[A-Za-z\\d])`, 'g'), '\\$1{$2}') // \vec a, \bar x
     .replace(/(?<=[Σ∫](?:[_^]-?\d+)?[_^])(-\d+|\d{2,})/g, '{$1}') // typed without LaTeX: ∫_0^10
-    .replace(/\^(?:\{\s*\\circ\s*\}|\\circ(?![A-Za-z]))/g, '°') // 90^\circ; a } behind it may close something else
+    .replace(/\^(?:\{\s*(?:\\circ|∘)\s*\}|\\circ(?![A-Za-z])|∘)|(?<=\d)\s?(?:\\circ(?![A-Za-z])|∘)(?!\s*[\d(\\])/g, '°') // 90^\circ, and the 90∘ of a copied web page; a } behind it may close something else
     .replace(/\\left\./g, '')
     .replace(/\\(?:left|right|middle|[bB]igg?[lrm]?)(?![A-Za-z])/g, '') // \left( … \right), \Big|, not \rightarrow
     .replace(/\\[,;:! ]/g, ' ');
@@ -279,7 +285,8 @@ export function latex(text: string): string {
   for (let prev = ''; prev !== t;) {
     prev = t;
     t = t
-      .replace(/\\(?:text|textbf|textit|textrm|textsf|mathrm|mathbf|mathit|mathsf|operatorname|mathbb|mathcal|boldsymbol|(?<!\\underline\{\\)underline|overleftarrow)\{([^{}]*)\}/g, '$1')
+      .replace(/(?=\\(?:text|textbf|textit|textrm|mathrm|mathbf|mathit|operatorname)\{[A-Za-zÄÖÜäöü])(?<=\\[A-Za-z]+)/g, ' ') // \quad\text{und}, \mu\text{m}: the command ends here
+      .replace(/\\(?:text|textbf|textit|textrm|textsf|mathrm|mathbf|mathit|mathsf|operatorname|mathbb|mathcal|mathrel|mathbin|mathop|mathord|mbox|textnormal|boldsymbol|bm|(?<!\\underline\{\\)underline|overleftarrow)\{([^{}]*)\}/g, '$1')
       .replace(/\\[bx]?cancel\{([^{}]*)\}/g, (_, a: string) => form('cancel', a))
       .replace(/\\underline\{\\underline\{([^{}]*)\}\}/g, (_, a: string) => EMPH[0] + EMPH[0] + a.trim() + EMPH[1] + EMPH[1]) // the result, underlined twice
       .replace(/\\xrightarrow(?:\[([^\]]*)\])?\{([^{}]*)\}/g, (_, l2: string | undefined, l: string) => over(both(l, l2)))
@@ -307,6 +314,7 @@ export function latex(text: string): string {
     .replace(OXIDE, '$1') // H and O with their oxidation numbers are one formula: H₂O, not H₂ O
     .replaceAll(TEX_BRACE[0], '{').replaceAll(TEX_BRACE[1], '}').replaceAll(LIT_BRACE[0], '{').replaceAll(LIT_BRACE[1], '}')
     .replace(/(?<=[\p{L}\p{N})\]}])\\(cdot|times|div|pm|leq?|geq?|neq?|approx|in|cap|cup)(?![A-Za-z]) +(?=\S)/gu, ' \\$1 ') // m\cdot g: the same gap on both sides
+    .replace(/ *\\cdot *(?=\\pi(?![A-Za-z]))/g, ' \\cdot ').replace(/(?<=\\pi) *\\cdot(?![A-Za-z]) */g, ' \\cdot ') // \frac13\cdot\pi\cdot(5 cm)^2\cdot 12: one gap all along
     .replace(GREEK, (_, name: string) => SYMBOL[name]) // \Delta x, 2\pi f: the space only ends the command
     .replace(/\\([A-Za-z]+)/g, (m, name: string) => SYMBOL[name] ?? name) // \sin -> sin
     // 1 1/2
@@ -316,16 +324,16 @@ export function latex(text: string): string {
     // x^{n-1}: only plain digits/letters and charges can be raised; anything else keeps its brackets as x^(n-1)
     .replace(/\^\{([^{}]+)\}/g, (m, x: string) => (/^[0-9a-z]{2,}$|^\d+$|^\d*[+-]$|^-\d+$/.test(x) ? `^${TEX_BRACE[0]}${x}${TEX_BRACE[1]}` : /^[A-Za-z]$/.test(x) ? '^' + x : `^(${x})`))
     // x_{kin} and x_{1,2} keep their brackets for clean() to lower them; x_{Gesamtmasse} loses them, x_{n+1} becomes x_(n+1)
-    .replace(/_\{([^{}]+)\}/g, (m, x: string) => (/^\w{1,8}$|^\w+,\w+$/.test(x) ? `_${TEX_BRACE[0]}${x}${TEX_BRACE[1]}` : /^[A-Za-z]+$/.test(x) ? '_' + x : `_(${x})`));
+    .replace(/_\{([^{}]+)\}/g, (m, x: string) => (/^[^\W_]{1,8}$|^[^\W_]+,[^\W_]+$/.test(x) ? `_${TEX_BRACE[0]}${x}${TEX_BRACE[1]}` : /^[A-Za-z]+$/.test(x) ? '_' + x : `_(${x})`));
   }
   t = t.replaceAll(TEX_BRACE[0], '{').replaceAll(TEX_BRACE[1], '}')
-    .replace(/(^|[\s(])(\d*(?:[A-Z][a-z]?\d*|\(|\)\d*)+(?:\((?:s|l|g|aq)\))?)(?=[\s.,;:)+]|$)/gm, (m, pre: string, f: string) => pre + chem(f));
+    .replace(/(^|[\s(])(\d*(?:[A-Z][a-z]?\d*|\(|\)\d*){1,60}(?:\((?:s|l|g|aq)\))?)(?=[\s.,;:)+]|$)/gm, (m, pre: string, f: string) => pre + chem(f));
   // typed roots: √(x+1), √16, √x², ³√8 (a longer word after the sign is left alone); innermost first
   for (let prev = ''; prev !== t;) {
     prev = t;
     t = t.replace(/([²³⁴⁵⁶⁷⁸⁹])?√(\((?:[^()\n]|\([^()\n]*\))*\)|(?:\d+(?:[.,]\d+)?|\p{L}[\p{L}\p{N}]{0,2}(?!\p{L}))(?:\^\d|[²³])?)/gu,
       (_, n: string | undefined, a: string) => ROOT[0] + (n ? '⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(n) : '') + ROOT[1] + (a[0] === '(' ? a.slice(1, -1).trim() : a) + ROOT[2]);
   }
-  t = t.replace(/(?<=\d) (?=π)/g, '').replace(/π (?=\p{L}(?!\p{L}))/gu, 'π').replace(/(π\p{L}\^)\{?(\d)\}? (?=\p{L}(?!\p{L}))/gu, '$1{$2}'); // 2 \pi r^2 h -> 2πr²h
+  t = t.replace(/(?<=\d) (?=π)/g, '').replace(/(?<=\dπr|(?<!\p{L})πr) (?=[hls](?!\p{L}))/gu, '').replace(/π (?=\p{L}(?!\p{L}))/gu, 'π').replace(/(π\p{L}\^)\{?(\d)\}? (?=\p{L}(?!\p{L}))/gu, '$1{$2}'); // 2 \pi r^2 h -> 2πr²h
   return t.replace(/^.*[\u0013\u001e\uF70B].*/gm, (l) => inside(l, '|', '∣')); // a bar inside a formula is no table column; clean() turns it back
 }

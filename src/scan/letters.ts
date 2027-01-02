@@ -141,9 +141,13 @@ function learn(strips: Strip[], wide: Map<string, number>, own: Map<string, Shap
   }
 }
 
-/** One letter in its word; conf: how sure it is that this ink is this letter (about 0..1). edge: how much more it looks like this letter than like others. */
-export interface Piece { key: string; conf: number; edge?: number | null; word: Word; from: number; to: number }
+/** One letter in its word; conf: how sure it is that this ink is this letter (about 0..1). edge: how much more it looks like this letter than like others. lead: the same, only against the writer's own letters and the closest of them (below 0: it looks more like another one). */
+export interface Piece { key: string; conf: number; edge?: number | null; lead?: number | null; word: Word; from: number; to: number }
 export interface Cuts { strips: Strip[]; letters: Piece[] }
+
+const TWINS = ['0Oo', '1Il|!ij', '.·•', ",'", '5Ss', '2Zz', 'nh', 'uü', 'aä', 'oö', 'AÄ', 'OÖ', 'UÜ', 'vu'];
+/** Look the same once their size is gone: c and C, 0 and O. */
+const twins = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() || TWINS.some((g) => g.includes(a) && g.includes(b));
 
 /** Cuts all words into letters. The words teach each other: every round knows the writer's own shapes better. */
 export function cutLetters(words: Word[], prior: Shapes): Cuts {
@@ -168,7 +172,8 @@ export function cutLetters(words: Word[], prior: Shapes): Cuts {
     const v = shapeAt(s, s.cut[i], s.cut[i + 1]), T = own.get(c), p = alike(v, prior.get(c)), t = T ? dot(v, T) : null;
     const like = t !== null && p !== null ? 0.65 * t + 0.35 * p : t ?? p ?? 0;
     const through = (i ? s.col[s.cut[i]] : 0) + (i < s.word.text.length - 1 ? s.col[s.cut[i + 1]] : 0);
-    letters.push({ key: c, edge: p === null || !SMALL.includes(c) ? null : p - rival(v, c, prior), conf: like - (0.06 * Math.min(3, through / s.pen)), word: s.word, from: i, to: i + 1 });
+    const rest = t === null ? null : Math.max(0, ...[...own].map(([k, o]) => (twins(k, c) ? 0 : dot(v, o))));
+    letters.push({ key: c, lead: rest === null ? null : t! - rest, edge: p === null || !SMALL.includes(c) ? null : p - rival(v, c, prior), conf: like - (0.06 * Math.min(3, through / s.pen)), word: s.word, from: i, to: i + 1 });
   });
   return { strips, letters };
 }

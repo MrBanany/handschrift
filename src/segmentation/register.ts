@@ -143,7 +143,7 @@ const MARK_ORDER: [number, number][] = [MARKS[0], MARKS[1], MARKS[3], MARKS[2]];
 const maxResidualMm = (T: Transform, src: [number, number][], dst: [number, number][], pxPerMm: number) =>
   Math.max(...src.map(([x, y], i) => Math.hypot(...(apply(T, x, y).map((v, k) => v - dst[i][k]) as [number, number])) / pxPerMm));
 
-const UNKNOWN_PAGE = 'Seitenkennung unbekannt – bitte die aktuelle Vorlage aus der App verwenden.';
+const UNKNOWN_PAGE = 'Die App erkennt diese Seite nicht. Auf einem Foto müssen alle vier schwarzen Ecken und die kleinen Kästchen unten zu sehen sein. Ist alles im Bild, lade die Vorlage in der App neu herunter.';
 
 /**
  * Transform + page for a (flattened) picture. Works on tilted, shrunken and perspective photos, also turned by 90°/180°:
@@ -179,7 +179,7 @@ export function register(img: Raster): Affine {
     const c = markCentroid(img, mx * s, my * s, 15 * s);
     if (c) { found.push(c); src.push([mx, my]); }
   }
-  if (found.length < 3) throw new Error('Passermarken nicht gefunden – ist das eine Seite der Vorlage? Bei Fotos müssen alle vier schwarzen Ecken zu sehen sein.');
+  if (found.length < 3) throw new Error('Die schwarzen Ecken der Vorlage fehlen. Ist das eine Seite der Vorlage? Auf einem Foto müssen alle vier Ecken zu sehen sein.');
   return fitAffine(src, found);
 }
 

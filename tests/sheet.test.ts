@@ -85,7 +85,7 @@ describe('answer of the AI', () => {
 
 it('the prompt says what fits, equal fields in one row', () => {
   const t = sheetPrompt([1, 2, 3].map((nr) => ({ nr, page: 1, room: 'höchstens 9 Zeichen' })).concat({ nr: 4, page: 2, room: '3 Zeilen, höchstens 20 Wörter' }));
-  expect(t).toContain('1-3: Seite 1, höchstens 9 Zeichen\n4: Seite 2, 3 Zeilen, höchstens 20 Wörter\n');
+  expect(t).toContain('1-3: Blattseite 1, höchstens 9 Zeichen\n4: Blattseite 2, 3 Zeilen, höchstens 20 Wörter\n');
 });
 
 // ---------- writing into a field ----------

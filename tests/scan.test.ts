@@ -5,7 +5,7 @@ import { exportBackup, importBackup, loadSet, saveMany } from '../src/glyphstore
 import { layout, profile, type Settings } from '../src/renderer/layout';
 import { collect, type Found } from '../src/scan/collect';
 import { shapeOf, type Shapes } from '../src/scan/letters';
-import { cutPage } from '../src/scan/page';
+import { cutBlocks, cutPage } from '../src/scan/page';
 import { cutStrokes, linesOf } from '../src/scan/strokes';
 import { SCAN_PROMPT } from '../src/scan/prompt';
 import { countWords, parseTranscript, words } from '../src/scan/transcript';
@@ -75,6 +75,18 @@ describe('Buchstaben aus einer Seite schneiden', () => {
     expect([...cut.words].sort((a, b) => a.nr - b.nr).map((w) => w.text.join(''))).toEqual(LINES.join(' ').split(' '));
     found = collect(cut.words, { pixels: new Map(), pen: new Map() }, 4.5, 't').found;
   });
+  it('verstreuter Text: jeder Block wird dort gefunden, wo die KI ihn ungefähr sieht', () => {
+    const p = new Painter([S, 0, 0, 0, S, 0], 180 * S, 120 * S), at: [number, number, string[]][] = [[10, 20, LINES.slice(0, 2)], [105, 26, LINES.slice(2, 4)], [60, 78, LINES.slice(4)]];
+    for (const [x0, y0, ls] of at) ls.forEach((line, n) => { let x = x0; for (const w of line.split(' ')) { for (const c of w) x += write(p, c, x, y0 + 12 * n); x += 1.6 * XMM; } });
+    p.line([95, 5], [100, 60], 0.3);
+    const box = (x: number, y: number, n: number, off: number): [number, number, number, number] => [x / 180 + off, (y - 6) / 120 - off, (x + 62) / 180 + off, (y + 12 * n - 6) / 120 - off];
+    for (const off of [0, 0.05, -0.05]) {
+      const blocks = at.map(([x, y, ls], i) => ({ from: at.slice(0, i).reduce((n, a) => n + a[2].length, 0), box: box(x, y, ls.length, off) })), cut = cutBlocks(p.img, S, LINES.map(words), blocks);
+      expect(cut.words.sort((a, b) => a.nr - b.nr).map((w) => w.text.join('')), String(off)).toEqual(LINES.join(' ').split(' '));
+      for (const w of cut.words) { const i = at.findIndex((_, k) => w.line < (k + 1) * 1000), [x, y] = at[i]; expect(w.x / S).toBeGreaterThan(x - 2); expect(w.y / S).toBeGreaterThan(y - 8); }
+    }
+  }, 60_000);
+
   const of = (k: string) => found.filter((f) => f.v.key === k).map((f) => f.v);
   const top = (v: Found['v']) => { for (let p = 0; p < v.alpha.length; p++) if (v.alpha[p] >= 128) return (v.baseline - Math.floor(p / v.w)) / 50; return 0; };
 
@@ -165,5 +177,7 @@ describe('Buchstaben aus den Stiftstrichen eines PDFs', () => {
     for (const k of Object.keys(HAND)) expect(found.filter((f) => f.v.key === k).length, k).toBeGreaterThanOrEqual(3);
     for (const { v } of found) if ('lnu'.includes(v.key)) expect(Math.abs(penWidth(v) - 4.5), v.src).toBeLessThan(0.9);
     for (const { v } of found) for (const a of [v.cut?.includes('l') && v.entry, v.cut?.includes('r') && v.exit]) if (a) expect(v.alpha[Math.round(a.y) * v.w + Math.round(a.x)], v.src).toBeGreaterThan(200);
+    // the pen's own strokes come along and lie on the ink of the sample
+    for (const { v } of found) { expect(v.ink?.length, v.src).toBeGreaterThan(0); for (const { pts } of v.ink!) for (const [x, y] of pts) expect(v.alpha[Math.floor(y) * v.w + Math.floor(x)], v.src).toBeGreaterThan(127); }
   });
 });

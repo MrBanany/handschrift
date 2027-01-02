@@ -28,7 +28,7 @@ describe('goodnotes export', () => {
       for (const [x0, y0, x1, y1] of rects) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) a[y * w + x] = 255;
       return centerlines(a, w, h);
     };
-    expect(shape(20, 30, [[8, 2, 11, 27], [3, 8, 16, 10]])).toHaveLength(3); // stem + both halves of the bar
+    expect(shape(20, 30, [[8, 2, 11, 27], [3, 8, 16, 10]])).toHaveLength(2); // stem and bar, each one stroke through the crossing
     expect(shape(30, 30, [[5, 2, 9, 27], [16, 2, 20, 27], [10, 12, 15, 14], [5, 2, 20, 5]])).toHaveLength(2); // the bar between the legs stays
   });
 
@@ -289,7 +289,7 @@ describe('goodnotes export', () => {
     near(ends(c), [60, 50, 90, 50]);
     expect(c.pts.length).toBeGreaterThan(3); // the curve keeps points in between, all inside its hull
     for (const [x, y] of c.pts) { expect(x / K).toBeGreaterThanOrEqual(59.99); expect(x / K).toBeLessThanOrEqual(90.01); expect(y / K).toBeGreaterThan(40); expect(y / K).toBeLessThan(60); }
-    near([a.width / K, b.width / K, c.width / K], [0.3, 0.4, 0.3].map((w) => 0.885 * w)); // as thick as in the picture (gn-pruefer.test.ts)
+    near([a.width / K, b.width / K, c.width / K], [0.3, 0.4, 0.3]); // as thick as in the picture, all along
     near(a.rgba, [0x20 / 255, 0x30 / 255, 0x40 / 255, 1]);
     near(b.rgba, [0xc0 / 255, 0x20 / 255, 0x10 / 255, 1]); // headings in their own colour
     near(glyph.rgba, a.rgba);
@@ -367,8 +367,8 @@ describe('goodnotes export', () => {
     expect([gnPaper('lined', 6.4, 20).paper, gnPaper('lined', 7.1, 20).paper, gnPaper('lined', 8.7, 20).paper, gnPaper('grid', 8, 20).paper]).toEqual(['narrow', 'narrow', 'wide', 'squared']);
     expect(gnPaper('grid', 10, 20).lineH).toBeCloseTo(2 * 16 * 25.4 / 72, 6); // two squares per line
     expect(gnPaper('grid', 6, 20).lineH).toBeCloseTo(16 * 25.4 / 72, 6);
-    // blank paper has no lines to hit: spacing as set, the margin at most 12 mm; its PDF is the white page alone
-    expect([fit.blank, gnPaper('blank', 7.1, 8)]).toEqual([{ paper: 'blank', lineH: 7.1, margin: 12 }, { paper: 'blank', lineH: 7.1, margin: 8 }]);
+    // blank paper has no lines to hit: spacing as set, margin as set, like the preview; its PDF is the white page alone
+    expect([fit.blank, gnPaper('blank', 7.1, 8)]).toEqual([{ paper: 'blank', lineH: 7.1, margin: 20 }, { paper: 'blank', lineH: 7.1, margin: 8 }]);
     const drawn = async (paper: GnPaper) => { const pdf = Buffer.from(await paperPdf(paper)), at = pdf.indexOf('stream\n') + 7; return inflateSync(pdf.subarray(at, pdf.indexOf('\nendstream'))).toString('latin1').split('\nh\nf\n').length - 1; };
     expect([await drawn('blank'), await drawn('wide'), await drawn('narrow'), await drawn('squared')]).toEqual([1, 1 + 32, 1 + 45, 1 + 52 + 37]); // rectangles: the page, then the lines GoodNotes' own PDFs have on the page
     // line centres of the real PDFs (pt from the top): wide 49.75 + 25 k, narrow 50.25 + 17.5 k, squared 15.75 + 16 k

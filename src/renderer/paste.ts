@@ -100,12 +100,14 @@ function untriple(text: string): string {
       if (c[t] !== c[i] && c[t] !== '\\' && c[t] !== '{') continue; // the source starts like the formula does
       const e = spells(i, t);
       if (e < 0) continue;
-      const src = text.slice(at[t], at[e - 1] + 1).replace(/\s*\n\s*/g, ' '), end = drawn(i, t, e), real = /[\\^_]/.test(src);
+      const src = text.slice(at[t], at[e - 1] + 1).replace(/\s*\n\s*/g, ' '), real = /[\\^_]/.test(src), sure = real || (t - i >= 3 && /[=<>+(]/.test(src) && /[\p{L}\d]/u.test(src)), tiny = /^(?:\d*\p{L}|\p{L}\d|[A-Z]{2})$/u.test(src);
+      if (!sure && !tiny) continue; // before looking for the third copy: that is the slow part
+      const end = drawn(i, t, e);
       if (end < 0 && !(real && t - i >= 3)) continue;
       const stop = end < 0 ? e : end, hit: Hit = [at[i], at[stop - 1] + 1, src];
-      if (real || (t - i >= 3 && /[=<>+(]/.test(src) && /[\p{L}\d]/u.test(src))) hits.push(hit);
+      if (sure) hits.push(hit);
       // "xxx" is a single x, but only as a word of its own and when the text has sure triples too; "222" may be a number
-      else if (/^(?:\d*\p{L}|\p{L}\d|[A-Z]{2})$/u.test(src) && !/[\p{L}\d]/u.test((text[hit[0] - 1] ?? '') + (text[hit[1]] ?? ''))) small.push(hit);
+      else if (!/[\p{L}\d]/u.test((text[hit[0] - 1] ?? '') + (text[hit[1]] ?? ''))) small.push(hit);
       else continue;
       i = stop - 1;
       break;

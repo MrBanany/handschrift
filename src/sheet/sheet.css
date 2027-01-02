@@ -1,9 +1,8 @@
-/* worksheet: the sheet fills the screen, next to it (wide) or below it (tall) the one thing to do next */
-#ws { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); bottom: auto; height: 100dvh; flex-direction: column; align-items: stretch; justify-content: flex-start; background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; outline: none; }
-.ws-bar { display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bar); }
-.ws-bar > :first-child { justify-self: start; }
-.ws-bar > :last-child { justify-self: end; }
-.ws-bar div { min-width: 0; text-align: center; line-height: 1.3; }
+/* worksheet: the sheet fills its tab, next to it (wide) or below it (tall) the one thing to do next */
+#ws { position: fixed; z-index: 4; inset: calc(var(--headh) + env(safe-area-inset-top)) 0 0; display: flex; flex-direction: column; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--bg); }
+#ws[hidden], #ws.start .ws-bar { display: none; }
+.ws-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bar); }
+.ws-bar div { min-width: 0; line-height: 1.3; }
 .ws-bar div > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ws .button input { position: absolute; width: 1px; height: 1px; opacity: 0; } /* not hidden: a keyboard has to reach it */
 #ws .button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -33,6 +32,12 @@
 #ws.adding .ws-page { cursor: crosshair; touch-action: none; }
 #ws.adding .ws-field { pointer-events: none; }
 
+/* "Selbst zeichnen": every touch on the sheet belongs to zeichnen.ts, which also moves and zooms it */
+#ws.draw .ws-view { touch-action: none; cursor: crosshair; }
+#ws.draw .ws-page { width: calc(100% * var(--zoom, 1)); max-width: calc(920px * var(--zoom, 1)); }
+#ws.draw .ws-field { pointer-events: none; background: none; box-shadow: none; }
+#ws.draw .ws-page rect, #ws.draw .ws-page text { display: none; }
+
 .ws-panel { min-height: 0; overflow: auto; overscroll-behavior: contain; max-height: 56dvh; padding: 12px 20px calc(16px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); }
 .ws-steps { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 #ws .ws-steps button { width: 100%; min-height: var(--touch); padding: 0; border: 0; border-radius: 0; background: none; font-size: 14px; color: var(--muted); box-shadow: inset 0 -2px 0 var(--line); transform: none; }
@@ -42,29 +47,66 @@
 .ws-body { display: flex; flex-direction: column; gap: 12px; }
 .ws-body h2 { margin: 0; font-size: 19px; letter-spacing: -.01em; line-height: 1.3; }
 .ws-body p { margin: 0; text-wrap: pretty; }
-.ws-body .note { font-size: 14px; line-height: 1.5; }
+.ws-body .note { font-size: 14px; line-height: 1.5; white-space: pre-line; }
 .ws-body > .primary, .ws-row > .primary { min-height: 50px; font-size: 16px; }
 .ws-body button:disabled { opacity: .5; cursor: default; }
 .ws-body textarea { width: 100%; min-height: 72px; font-size: 16px; }
+.ws-how { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.ws-how li::marker { color: var(--muted); }
 .ws-body .link { align-self: flex-start; padding: 0; min-height: var(--touch); }
 .ws-body summary { min-height: var(--touch); color: var(--accent); justify-content: flex-start; gap: 8px; }
 .ws-body progress { width: 100%; height: 6px; accent-color: var(--accent); }
 .ws-big { font-size: 17px; font-weight: 600; }
 .ws-state:empty { display: none; }
 .ws-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ws-row > .button, .ws-row > button { flex: 1 1 auto; }
+.ws-row > .button, .ws-row > button { flex: 1 1 0; min-width: max-content; }
 .ws-row.head { justify-content: space-between; }
 .ws-row.head > .primary { flex: 0 0 auto; min-height: var(--touch); }
 .ws-count { flex: 1 1 auto; display: flex; align-items: center; gap: 4px; }
 .ws-count button { width: var(--touch); padding: 0; font-size: 20px; }
 .ws-count span { min-width: 84px; text-align: center; font-size: 14px; }
+.ws-leaves { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 3px; }
+#ws .ws-leaves button { position: relative; flex: none; width: 46px; height: 62px; min-height: 0; padding: 0; overflow: hidden; border-radius: 4px; background: #fff; }
+.ws-leaves img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.ws-leaves span { position: absolute; right: 2px; bottom: 2px; min-width: 18px; padding: 0 4px; border-radius: 6px; background: #3550c8; color: #fff; font-size: 12px; line-height: 18px; }
+.ws-leaves .button { flex: none; }
 .ws-check { display: flex; flex-direction: column; gap: 6px; }
 .ws-check > div { display: flex; flex-wrap: wrap; gap: 6px; }
 #ws .chip { min-width: var(--touch); min-height: var(--touch); border-radius: 12px; }
 
+/* "Zuletzt" in the start step */
+.ws-body h3 { margin: 8px 0 -4px; font-size: 15px; font-weight: 600; }
+.ws-recent { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.ws-recent li { display: flex; align-items: center; gap: 4px; min-height: 77px; border-bottom: 1px solid var(--line); }
+#ws .ws-sheet { flex: 1; min-width: 0; min-height: 76px; display: flex; align-items: center; justify-content: flex-start; gap: 14px; padding: 7px 4px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.ws-sheet img, .ws-sheet i { flex: none; width: 46px; height: 62px; border-radius: 3px; background: #fff; object-fit: cover; object-position: top; box-shadow: 0 0 0 1px var(--line); }
+.ws-sheet > span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ws-sheet b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 16px; }
+.ws-sheet span span { font-size: 14px; color: var(--muted); }
+.ws-sheet .wartet { color: var(--accent); }
+#ws .ws-del { flex: none; width: var(--touch); min-height: var(--touch); padding: 0; border: 0; background: none; color: var(--muted); }
+.ws-del svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.ws-gone { justify-content: space-between; padding-left: 4px; }
+.ws-gone span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-gone .link { flex: none; align-self: center; padding: 0 4px; }
+
 #ws.start .ws-main { grid-template: minmax(0, 1fr) / 1fr; }
-#ws.start .ws-panel { border: 0; background: none; max-height: none; width: min(480px, 100%); margin: auto; }
+#ws.start .ws-panel { border: 0; background: none; max-height: 100%; width: min(480px, 100%); margin: auto; }
 #ws.start h2 { font-size: 24px; }
+/* the first step shows what comes out of it */
+.ws-say { display: flex; flex-direction: column; gap: 12px; }
+.ws-say > :is(h2, h2 + p) { order: -2; }
+.ws-say > .hochladen-falsch { order: -1; padding: 9px 11px; border-radius: var(--r-s); background: var(--surface); } /* above the button: below it a phone does not show it */
+.ws-say > .primary { min-height: 50px; font-size: 16px; }
+.ws-ex { position: relative; margin: 0; height: clamp(150px, 42dvh, 400px); overflow: hidden; background: #fff; border-radius: 3px; box-shadow: var(--sheet); }
+.ws-ex img { display: block; width: 100%; height: auto; }
+.ws-ex figcaption { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; background: #fff; color: #4a5363; font-size: 13px; }
+@media (min-width: 720px) { #ws.start .ws-panel { width: min(600px, 100%); } .ws-ex { height: clamp(150px, 46dvh, 560px); } }
+@media (min-width: 900px) {
+  #ws.start .ws-panel:has(.ws-ex) { width: min(1040px, 100%); }
+  #ws.start .ws-body:has(.ws-ex) { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 56px; align-items: center; }
+  .ws-ex { order: 1; height: min(74dvh, 640px); }
+}
 @media (min-width: 900px) {
   .ws-main { grid-template: minmax(0, 1fr) / minmax(0, 1fr) 340px; }
   .ws-panel { border-top: 0; border-left: 1px solid var(--line); max-height: none; padding-top: 16px; }
@@ -73,3 +115,8 @@
   .ws-count { justify-content: space-between; }
 }
 @media (max-width: 560px) { .ws-view { padding: 10px; } .ws-bar { padding-inline: 10px; gap: 8px; } .ws-bar button, .ws-bar .button { padding: 0 12px; font-size: 14px; } .ws-panel { padding-inline: 14px; } }
+/* the button for the next step is in sight without scrolling, also on a small phone */
+@media (max-width: 719px) { .ws-panel { max-height: 60dvh; } }
+@media (max-width: 719px) and (max-height: 740px) { .ws-panel { max-height: 68dvh; } .ws-ex { height: 24dvh; } .ws-say .hochladen-bild { display: none; } }
+/* phone: once a sheet is open it needs the height, and of the top bar only the three parts stay */
+@media (max-width: 719px) { :root:has(#sheet.on > #ws:not(.start):not([hidden])) { --headh: calc(var(--touch) + 8px); } body:has(#sheet.on > #ws:not(.start):not([hidden])) .topbar > :not(.tabbar) { display: none; } }

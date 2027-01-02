@@ -11,7 +11,7 @@ export const CELL = { w: 15.5, h: 22 };
 const COLS = 12;
 const LEFT = 12;
 const TOP = 22;
-const LABEL = 4; // label strip above each box row
+export const LABEL = 4; // label strip above each box row
 const ROWS = 9;
 
 /** Guide lines, mm from box top. */

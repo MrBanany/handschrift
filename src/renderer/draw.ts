@@ -1,15 +1,18 @@
 import { sampleConnector } from '../connectors/connect';
 import { evenWidth, glyphLines } from '../export/goodnotes';
 import type { Variant } from '../glyphstore/types';
+import { ownShape } from './eigenform';
 import type { Page } from './layout';
 
-export type Background = 'blank' | 'lined' | 'grid' | 'transparent';
+export type Background = 'blank' | 'lined' | 'grid' | 'dots' | 'transparent' | 'eigen';
 export interface DrawOpts {
   pxPerMm: number; ink: string; weight: number;
   head?: string; // heading colour, default: ink
   mark?: string; // highlighter colour (CSS), default: yellow
   background: Background;
   pageW: number; pageH: number; lineH: number; margin: number; crop: boolean;
+  rand?: number; // x of the correction margin's line (mm), see rand.ts
+  eigen?: { bild: CanvasImageSource; at: number }; // the picture behind 'eigen', see eigenpapier.ts; at tells one from another
 }
 
 function bounds(page: Page) {
@@ -48,10 +51,10 @@ export function drawPage(page: Page, o: DrawOpts, variant: (src: string) => Vari
     for (const p of page.glyphs) {
       const { g, m, accent: a } = p;
       if (accent !== null && !!a !== accent) continue;
-      const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), f = even(p);
+      const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
       ic.setTransform(m[0] * px, m[1] * px, m[2] * px, m[3] * px, (m[4] - ox) * px, (m[5] - oy) * px);
-      for (const line of glyphLines(variant(g.src))) {
-        ic.lineWidth = line.w * f + (2 * extra) / (k * px);
+      for (const line of ownShape(glyphLines(variant(g.src)), p)) {
+        ic.lineWidth = (even(p, line) * px + 2 * extra) / (k * px);
         ic.beginPath();
         line.pts.forEach(([x, y], i) => (i ? ic.lineTo(x, y) : ic.moveTo(x, y)));
         if (line.pts.length === 1) ic.lineTo(line.pts[0][0] + 0.01, line.pts[0][1]);
@@ -62,8 +65,9 @@ export function drawPage(page: Page, o: DrawOpts, variant: (src: string) => Vari
     ic.beginPath();
     for (const c of page.connectors) {
       if (accent !== null && !!c.accent !== accent) continue;
+      const r = Math.max(0.4, ((c.w0 + c.w1) / 4) * px + extra); // as wide all along as the letters
       for (const p of sampleConnector(c, Math.max(0.02, Math.min(c.w0, c.w1) * 0.25))) {
-        const x = (p.x - ox) * px, y = (p.y - oy) * px, r = Math.max(0.4, p.r * px + extra);
+        const x = (p.x - ox) * px, y = (p.y - oy) * px;
         ic.moveTo(x + r, y);
         ic.arc(x, y, r, 0, 2 * Math.PI);
       }
@@ -83,19 +87,31 @@ export function drawPage(page: Page, o: DrawOpts, variant: (src: string) => Vari
   if (o.background !== 'transparent') {
     c.fillStyle = '#fff';
     c.fillRect(0, 0, W, H);
+    if (o.background === 'eigen' && o.eigen) { c.imageSmoothingQuality = 'high'; c.drawImage(o.eigen.bild, -ox * px, -oy * px, o.pageW * px, o.pageH * px); }
     c.lineWidth = Math.max(1, 0.15 * px);
     c.beginPath();
     if (o.background === 'lined') {
       c.strokeStyle = '#b9cde0';
       for (let y = o.margin + o.lineH; y <= o.pageH - o.margin + 0.01; y += o.lineH) { c.moveTo(0, (y - oy) * px); c.lineTo(W, (y - oy) * px); }
-    } else if (o.background === 'grid') {
+    } else if (o.background === 'grid' || o.background === 'dots') {
       // A written line spans two boxes, and every baseline falls on a grid line.
       const cell = o.lineH / 2, first = (from: number, phase: number) => phase + Math.ceil((from - phase) / cell) * cell - from;
-      c.strokeStyle = '#d6e2ed';
-      for (let x = first(ox, o.margin); x < Wmm; x += cell) { c.moveTo(x * px, 0); c.lineTo(x * px, H); }
-      for (let y = first(oy, o.margin + o.lineH); y < Hmm; y += cell) { c.moveTo(0, y * px); c.lineTo(W, y * px); }
+      if (o.background === 'dots') {
+        c.strokeStyle = '#9dacbc'; c.lineCap = 'round'; c.lineWidth = Math.max(1.2, 0.4 * px);
+        for (let y = first(oy, o.margin + o.lineH); y < Hmm; y += cell) for (let x = first(ox, o.margin); x < Wmm; x += cell) { c.moveTo(x * px, y * px); c.lineTo(x * px + 0.01, y * px); }
+      } else {
+        c.strokeStyle = '#d6e2ed';
+        for (let x = first(ox, o.margin); x < Wmm; x += cell) { c.moveTo(x * px, 0); c.lineTo(x * px, H); }
+        for (let y = first(oy, o.margin + o.lineH); y < Hmm; y += cell) { c.moveTo(0, y * px); c.lineTo(W, y * px); }
+      }
     }
     c.stroke();
+    if (o.rand !== undefined) {
+      c.strokeStyle = '#dd9a97'; c.lineWidth = Math.max(1, 0.25 * px);
+      c.beginPath();
+      c.moveTo((o.rand - ox) * px, 0); c.lineTo((o.rand - ox) * px, H);
+      c.stroke();
+    }
   }
   // Highlighter behind the ink: translucent, flat-ended like a chisel tip.
   c.lineCap = 'butt';

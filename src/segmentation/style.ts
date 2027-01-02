@@ -3,7 +3,7 @@ import { lum, type Raster } from './register';
 /** One text line measured on a page (mm). */
 export interface LineMeasure { page: number; baseline: number; xh: number; gaps: number[] }
 /** Writing habits learned from free text: sizes in mm, gaps in x-heights (left out when they can't be told apart). */
-export interface TextStyle { xh: number; lineH: number; wordGap?: number; letterGap?: number; lines: number; pages?: number }
+export interface TextStyle { xh: number; lineH: number; wordGap?: number; letterGap?: number; lines: number; pages?: number; margin?: number; pen?: number } // margin: left edge of the writing, pen: how wide the pen draws (mm)
 
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
 
@@ -95,6 +95,18 @@ export function splitGaps(gs: number[]): { letter: number; word: number } | null
   return word > 1.8 * letter ? { letter, word } : null;
 }
 
+/**
+ * How wide the pen is (mm), from the pen strokes of a PDF: the width half of the written length is thinner than, so dots and a title in a thick pen hardly count.
+ * undefined: too few strokes, or none (a photo or scan: paper and light make a stroke look wider or thinner than it is).
+ */
+export function penOf(pages: { ink: { pts: [number, number][]; w: number }[]; pxPerMm: number }[]): number | undefined {
+  const all = pages.flatMap(({ ink, pxPerMm: k }) => ink.map(({ pts, w }) => ({ w: w / k, len: pts.reduce((n, p, i) => n + (i ? Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0) / k }))).sort((a, b) => a.w - b.w);
+  let left = all.reduce((n, l) => n + l.len, 0) / 2;
+  if (left < 100) return undefined; // less than 20 cm written
+  const w = all.find((l) => (left -= l.len) <= 0)!.w;
+  return w >= 0.1 && w <= 1.5 ? w : undefined; // else no handwriting pen
+}
+
 /** Size and line spacing need 3 lines; the gaps are added when letter and word gaps are clearly different. */
 export function summarize(lines: LineMeasure[]): TextStyle | null {
   if (lines.length < 3) return null;
@@ -127,9 +139,9 @@ export function mergeStyles(old: TextStyle | null, add: TextStyle): TextStyle {
     const wa = a === undefined ? 0 : old.lines, wb = b === undefined ? 0 : add.lines;
     return wa + wb ? ((a ?? 0) * wa + (b ?? 0) * wb) / (wa + wb) : undefined;
   };
-  const wordGap = mean(old.wordGap, add.wordGap), letterGap = mean(old.letterGap, add.letterGap);
+  const wordGap = mean(old.wordGap, add.wordGap), letterGap = mean(old.letterGap, add.letterGap), margin = mean(old.margin, add.margin), pen = mean(old.pen, add.pen);
   return {
     xh: mean(old.xh, add.xh)!, lineH: mean(old.lineH, add.lineH)!, lines: old.lines + add.lines, pages: (old.pages ?? 0) + (add.pages ?? 0),
-    ...(wordGap !== undefined && letterGap !== undefined && { wordGap, letterGap }),
+    ...(wordGap !== undefined && letterGap !== undefined && { wordGap, letterGap }), ...(margin !== undefined && { margin }), ...(pen !== undefined && { pen }),
   };
 }

@@ -1,25 +1,22 @@
 import { inflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fileName } from '../src/export/name';
+import { fileName, sheetName } from '../src/export/name';
 import { toPdf } from '../src/export/pdf';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('fileName', () => {
-  it('takes the heading, else the first line, without signs a file name may not have', () => {
-    expect(fileName('Klar, hier ist sie:\n\n## Aufgabe 3: **Nullstellen**\nText')).toBe('Aufgabe 3 Nullstellen');
-    expect(fileName('Klar, hier ist die Lösung:\n\nDie Steigung ist 2')).toBe('Die Steigung ist 2');
-    expect(fileName('\n---\nHallo, das ist ein Test.\nZeile 2')).toBe('Hallo, das ist ein Test');
-    expect(fileName('# S. 45/3 a) $f(x) = x^2$')).toBe('S. 45-3 a) f(x) = x^2');
-    expect(fileName('../../etc')).toBe('etc');
+  const day = new Date(2027, 0, 2);
+  it('takes the topic of the heading, without signs a file name may not have', () => {
+    expect(fileName('Klar, hier ist sie:\n\n## Aufgabe 3: **Nullstellen**\nText')).toBe('Mathe Nullstellen Nr. 3');
+    expect(fileName('# Lösungen zu: Brüche / Dezimalzahlen')).toBe('Brüche - Dezimalzahlen');
+    expect(fileName('../../etc', 'andere', day)).toBe('Hausaufgabe 2.1');
   });
   it('stays short and never empty', () => {
-    const long = fileName('Der Scheitelpunkt liegt bei zwei, weil die Parabel symmetrisch ist');
-    expect(long).toBe('Der Scheitelpunkt liegt bei zwei, weil');
-    expect(fileName('x'.repeat(200))).toHaveLength(40);
-    expect(fileName('')).toBe('handschrift');
-    expect(fileName('$$\n***')).toBe('handschrift');
+    expect(sheetName(`${'x'.repeat(200)}.pdf`, '')).toHaveLength(40);
+    expect(fileName('', 'andere', day)).toBe('Hausaufgabe 2.1');
+    expect(fileName('$$\n***', 'andere', day)).toBe('Hausaufgabe 2.1');
   });
 });
 

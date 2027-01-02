@@ -43,7 +43,7 @@ Reihenfolge: P1, P4, P5 und P6 sind klein und unabhängig und können parallel l
 | **P10 GoodNotes-Prüfliste** | `docs/ipad-test.md`, `tests/goodnotes.test.ts` | (a) Kurze Prüfliste für den Nutzer: öffnen, radieren, Lasso, Größe, Hintergrund, mehrere Seiten, Marker. (b) Test, der unsere Datei mit der Struktur aus parser-for-goodnotes (ZIP-Einträge, Protobuf-Felder, LZ4-Rahmen) wieder einliest und Strichzahl und Koordinaten vergleicht | Vitest-Rundlauf | gering. Der echte Test bleibt der Nutzer am iPad |
 | **P11 Änderungsnotizen ohne Konflikte** | `TODO.md`, neu `docs/changes/` | Jede Sitzung legt `docs/changes/<datum>-<thema>.md` an statt in `TODO.md` zu schreiben. Die Hauptsitzung fasst sie beim Merge zusammen | keiner nötig | gering |
 
-Hinweis für alle Pakete: Die echte Vorlage liegt unter `C:\Users\Eddie\Documents\SchreibProgramm\samples\vorlage.pdf` (nie committen). `npm install` vor `npm test`, weil `fake-indexeddb` neu ist.
+Hinweis für alle Pakete: Die echte Vorlage liegt unter `samples/vorlage.pdf` (nie committen). `npm install` vor `npm test`, weil `fake-indexeddb` neu ist.
 
 ## 3. Die 5 besten Feature-Ideen (Nutzen ÷ Aufwand, für Schüler mit KI-Antworten in GoodNotes)
 

@@ -30,9 +30,9 @@ Weitere Felder im Papier-Ereignis:
 
 - **Liniert**: schmal, wenn der eingestellte Zeilenabstand höchstens 7,26 mm ist, sonst breit.
 - **Kariert**: so viele Kästchen pro Zeile, dass der Zeilenabstand nicht mehr als 15 % unter dem eingestellten liegt (8–12 mm → 2 Kästchen = 11,29 mm).
-- Seite immer A4. Bei liniert und kariert kommen Zeilenabstand und Rand vom Papier, damit jede Grundlinie auf einer Linie steht; die Einstellungen gelten dort also nicht.
+- Seite immer A4. Bei liniert und kariert kommen Zeilenabstand und Höhe der ersten Zeile vom Papier, damit jede Grundlinie auf einer Linie steht. Links und rechts gilt der eingestellte Rand, und liegt der Abstand höchstens 3 % daneben, stehen auch gleich viele Zeilen auf der Seite (`gnFrame()`): dann bricht der Text um wie in der Vorschau.
 - Das Papier-Ereignis bekommt Name, Größe, f7, f12.f1 und f18 wie in den echten Dateien (Bit für Bit gleich, geprüft gegen `samples/`). Das PDF zeichnen wir selbst an denselben Stellen (`paperPdf`).
-- **Leer**: GoodNotes' leeres A4-Papier. Zeilenabstand wie eingestellt, Rand wie eingestellt, höchstens 12 mm.
+- **Leer**: GoodNotes' leeres A4-Papier. Zeilenabstand wie eingestellt, Rand wie eingestellt.
 
 ## Testdateien
 

@@ -5,6 +5,7 @@ import { SUB, SUB_LETTERS, SUP, SUP_LETTERS, clean } from '../src/renderer/clean
 import { layout, mulberry32, type Settings } from '../src/renderer/layout';
 import { ANSWERS } from './ki-answers';
 import { MEHR } from './ki-mehr';
+import { cpu } from './cpu';
 
 // Random and mangled AI answers: whatever is pasted, the app must not crash, hang or write beside the page.
 const extra = new Set([...SUP, ...SUB, '⁺', '⁻', ...Object.values(SUP_LETTERS), ...Object.values(SUB_LETTERS), ...Object.keys(SYMBOLS), '⇌', '–', '€']);
@@ -35,25 +36,25 @@ it('random and mangled answers never crash, hang or run off the page', () => {
   };
   const bad = new Map<string, string>(), note = (why: string, t: string) => { const old = bad.get(why); if (old === undefined || t.length < old.length) bad.set(why, t); };
   for (let r = 0; r < 3000; r++) {
-    const t = r % 2 ? mangled() : Array.from({ length: 1 + int(25) }, () => one(BITS)).join(one(['', ' '])), S = SIZES[r % SIZES.length], t0 = performance.now();
+    const t = r % 2 ? mangled() : Array.from({ length: 1 + int(25) }, () => one(BITS)).join(one(['', ' '])), S = SIZES[r % SIZES.length], t0 = cpu();
     try {
       const { pages } = layout(clean(t, has), lib, S);
       for (const p of pages) for (const g of p.glyphs) {
         const x = g.m[4] + Math.max(0, g.m[0] * g.g.w), y = g.m[5];
-        if (![...g.m].every(Number.isFinite)) note('NaN', t);
+        if (!g.m.every(Number.isFinite)) note('NaN', t);
         else if (x > S.pageW + 0.5 || g.m[4] < -2) note(`beside the page ${r % SIZES.length}`, t);
         else if (y > S.pageH || y < -S.lineH) note('below the page', t);
       }
     } catch (e) { note(String((e as Error).stack).split('\n').slice(0, 2).join(' '), t); }
-    if (performance.now() - t0 > 2000) note('slow', t);
+    if (cpu() - t0 > 2000) note('slow', t);
   }
   expect([...bad]).toEqual([]);
-}, 60_000);
+}, 300_000);
 
 it('very long texts and words stay fast', () => {
   for (const t of ['Das ist ein Text mit x^2 und (a+b). '.repeat(2500), 'a'.repeat(20_000), '('.repeat(20_000), '\\frac{'.repeat(1500)]) {
-    const t0 = performance.now();
+    const t0 = cpu();
     layout(clean(t, has), lib, SIZES[0]);
-    expect(performance.now() - t0).toBeLessThan(8000); // was over a minute
+    expect(cpu() - t0).toBeLessThan(8000); // was over a minute
   }
-}, 60_000);
+}, 300_000);

@@ -20,10 +20,8 @@ export function warp(src: Raster, W: number, H: number, Hm: number[], bg = 255):
     out[o + 3] = 255;
     if (u < 0 || v < 0 || u >= src.width - 1 || v >= src.height - 1) { out[o] = out[o + 1] = out[o + 2] = bg; continue; }
     const x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
-    for (let c = 0; c < 3; c++) {
-      const g = (xx: number, yy: number) => src.data[(yy * src.width + xx) * 4 + c];
-      out[o + c] = g(x0, y0) * (1 - fx) * (1 - fy) + g(x0 + 1, y0) * fx * (1 - fy) + g(x0, y0 + 1) * (1 - fx) * fy + g(x0 + 1, y0 + 1) * fx * fy;
-    }
+    const i = (y0 * src.width + x0) * 4, j = i + src.width * 4, d = src.data;
+    for (let c = 0; c < 3; c++) out[o + c] = d[i + c] * (1 - fx) * (1 - fy) + d[i + 4 + c] * fx * (1 - fy) + d[j + c] * (1 - fx) * fy + d[j + 4 + c] * fx * fy;
   }
   return { data: out, width: W, height: H };
 }
@@ -38,6 +36,9 @@ export function rotation(deg: number, W: number, H: number, s = 1, tx = 0, ty = 
 /** Multiply every pixel by f(x, y) with x, y in 0..1 (uneven light). */
 export function shade(img: Raster, f: (x: number, y: number) => number): Raster {
   const d = new Uint8ClampedArray(img.data);
-  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) for (let c = 0; c < 3; c++) d[(y * img.width + x) * 4 + c] *= f(x / img.width, y / img.height);
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
+    const o = (y * img.width + x) * 4, l = f(x / img.width, y / img.height);
+    d[o] *= l; d[o + 1] *= l; d[o + 2] *= l;
+  }
   return { ...img, data: d };
 }

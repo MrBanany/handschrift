@@ -6,6 +6,11 @@ type Pt = [number, number];
 const isLetter = (c: string) => /\p{L}/u.test(c);
 const isUpper = (c: string) => isLetter(c) && c === c.toUpperCase() && c !== c.toLowerCase();
 
+/** Capitals that end high up or on the left: joined-up writers lift the pen behind them. So do many behind an f, and joined on from its foot it read as a b. */
+export const LIFTS = /^[BDFINOPSTVWÖf]$/;
+/** Small letters that leave high up, near the x-height, not on the base line. */
+export const HIGH = /^[borvwö]$/;
+
 /**
  * Probability that the writer joins letter a to letter b, learned from the pair samples:
  * exact pair -> average of "a joins onwards" and "b is joined into" -> overall rate.

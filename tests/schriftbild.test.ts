@@ -38,8 +38,7 @@ describe('even writing', () => {
   it('small and large writing comes from the same pen', () => {
     const g = v('a', [[20, 80, 26, 130]]), page = layout('a a a', new Map([['a', [g]]]), S).pages[0];
     page.glyphs[2] = { ...page.glyphs[2], m: page.glyphs[2].m.map((x, i) => (i < 4 ? x * 0.6 : x)) as typeof page.glyphs[2]['m'] };
-    const even = evenWidth(page, () => g), w = glyphLines(g)[0].w;
-    const mm = page.glyphs.map((p) => w * Math.sqrt(p.m[0] * p.m[3] - p.m[1] * p.m[2]) * even(p));
+    const even = evenWidth(page, () => g), mm = page.glyphs.map((p) => even(p, glyphLines(g)[0]));
     expect(spread(mm) / mm[0]).toBeLessThan(0.02);
   });
   it('the letter after an f starts under its cross stroke', () => {

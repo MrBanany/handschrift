@@ -95,7 +95,7 @@ describe('Speicher voll / abgebrochene Transaktion (P1)', () => {
     try { await expect(saveMany('Voll', [glyph('v-1', 'a', 3)])).rejects.toThrow('abgebrochen'); }
     finally { IDBObjectStore.prototype.put = orig; }
     expect(await listSets()).not.toContain('Voll');
-    expect(storageError(new DOMException('x', 'QuotaExceededError')).message).toBe('Speicher voll – Backup sichern, alte Handschrift löschen.');
+    expect(storageError(new DOMException('x', 'QuotaExceededError')).message).toBe('Speicher voll – Backup speichern, dann eine alte Handschrift löschen.');
   });
 });
 

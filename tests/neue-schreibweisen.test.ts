@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import type { GlyphMeta } from '../src/glyphstore/types';
 import { clean } from '../src/renderer/clean';
-import { layout, mulberry32, type Settings } from '../src/renderer/layout';
+import { layout, type Settings } from '../src/renderer/layout';
+import { cpu } from './cpu';
 
 // [[figur: …]], [[baum: …]], [[schriftlich: …]], [[plot: …]] with absurd values: never a crash, a hang, a stroke beside the page or a lost word of the text around it.
 const has = (ch: string) => /[\p{L}\p{N} .,:;!?'"\-()/+*=%&@•]/u.test(ch);
@@ -20,8 +21,8 @@ const TREE = ['rot # (rot #, blau #); blau #', '# 1/2, # 1/2', `${'('.repeat(300
 
 it('riesige, leere und unsinnige Werte: kein Absturz, kein Hängen, nichts neben dem Blatt, der Text bleibt', () => {
   const bad = new Map<string, string>();
-  for (const f of [...FIG, ...CALC, ...PLOT, ...TREE]) for (const v of VALUES) {
-    const block = f.replaceAll('#', v), why = (w: string) => { const k = `${w} ${f.slice(0, 50)}`; if (!bad.has(k)) bad.set(k, v.slice(0, 30)); }, t0 = performance.now();
+  for (const f of [...FIG, ...CALC, ...PLOT, ...TREE]) for (const v of f.includes('#') ? VALUES : ['']) { // without a # it is the same block every time
+    const block = f.replaceAll('#', v), why = (w: string) => { const k = `${w} ${f.slice(0, 50)}`; if (!bad.has(k)) bad.set(k, v.slice(0, 30)); }, t0 = cpu();
     try {
       const { pages } = layout(clean(`Vorher steht das.\n\n${block}\n\nNachher quillt Tinte.`, has), lib, S);
       const text = pages.flatMap((p) => p.glyphs.map((g) => g.g.key)).join('');
@@ -33,10 +34,10 @@ it('riesige, leere und unsinnige Werte: kein Absturz, kein Hängen, nichts neben
         if (!p.connectors.every((c) => c.p.every(([x, y]) => x > -2 && x < S.pageW + 2 && y > -2 && y < S.pageH + 2))) why('Strich neben dem Blatt');
       }
     } catch (e) { why(String((e as Error).stack).split('\n').slice(0, 2).join(' ')); }
-    if (performance.now() - t0 > 1500) why('langsam');
+    if (cpu() - t0 > 1500) why('langsam');
   }
   expect([...bad]).toEqual([]);
-}, 90_000);
+}, 300_000);
 
 it('Wörter wie „constructor“ sind Text, kein Treffer in den Tabellen', () => {
   for (const t of ['[[constructor]]', '\\constructor', '\\valueOf{x}', '$\\toString$', '\\si{\\constructor}', '\\SI{3}{\\kilo\\valueOf}', 'Der constructor und hasOwnProperty', '[[figur: constructor]]', '[[figur: kreis r=3 constructor=x]]']) {

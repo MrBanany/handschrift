@@ -47,9 +47,17 @@ export const rechnenAsLines = (token: string): string[] => {
 
 // ---------- a calculation an AI wrote out itself ----------
 
-const N = String.raw`\d[\d. ]*(?:,\d+)?`, RULE = /^[-–—_=─]{2,}$/, NUMERIC = new RegExp(`^(?:[+\\-−–]? ?${N}|[-–—_=─]{2,})$`);
-const SUM = new RegExp(`^([+\\-−–]) ?(${N})$`), PRODUCT = new RegExp(`^(${N}) ?[·⋅*×x] ?(${N})$`), QUOTIENT = new RegExp(`^(${N}) ?[:÷/] ?(${N}) ?= ?(${N})(?: ?R(?:est)?\\.? ?(\\d+))?$`);
-const plain = (s: string) => s.replace(/[ .]/g, '');
+const N = String.raw`\d[\d. ]*(?:,\d+)?`, RULE = /^[-–—_=─]{2,}$/, NUMERIC = new RegExp(`^(?:[+\\-−–=]? ?${N}|[-–—_=─]{2,})$`);
+const SUM = new RegExp(`^([+\\-−–]) ?(${N})$`), PRODUCT = new RegExp(`^(${N}) ?[·⋅*×x] ?(${N})(?: ?= ?(${N})?)?$`), QUOTIENT = new RegExp(`^(${N}) ?[:÷/] ?(${N}) ?= ?(${N})(?: ?R(?:est)?\\.? ?(\\d+))?$`);
+const plain = (s: string) => s.replace(/[ .=]/g, '');
+/** The digits that count: 6960, 696 and 6,96 are the same row of a multiplication. */
+const core = (s: string) => s.replace(/\D/g, '').replace(/^0+|0+$/g, '');
+/** The numbers below the first line of a division as the app would write them. */
+const stepsOf = (spec: string) => {
+  const rows = new Map<number, string>();
+  for (const l of calc(spec)?.plan({ width: Infinity, xh: 1, lineH: 2, maxRows: Infinity, measure: () => 0, digit: [-1, 0], stacked: [-1, 0] })?.labels ?? []) rows.set(l.y, (rows.get(l.y) ?? '') + l.text);
+  return [...rows].sort((a, b) => a[0] - b[0]).map((r) => r[1]).filter((r) => !r.includes(':')).map((r) => String(Number(r.replace('-', ''))));
+};
 /** The calculation that starts at line i and how many lines it takes, if the result written there is right. */
 function writtenAt(ls: string[], i: number): { spec: string; n: number } | null {
   const ends = (spec: string, res: string) => calc(spec)?.text.split(' = ')[1]?.replace(/ R .*/, '') === plain(res);
@@ -63,28 +71,41 @@ function writtenAt(ls: string[], i: number): { spec: string; n: number } | null 
   }
   if (new RegExp(`^${N}$`).test(first)) {
     const ops: string[] = [], nums = [first];
+    while (new RegExp(`^${N}$`).test(ls[j] ?? '')) nums.push(ls[j++]); // only the last one has the plus
+    const bare = nums.length > 1;
     for (; (m = SUM.exec(ls[j] ?? '')); j++) { ops.push(m[1] === '+' ? '+' : '-'); nums.push(m[2]); }
-    if (!ops.length || ops.some((o) => o !== ops[0])) return null;
-    if (/^[1-9 ]+$/.test(ls[j] ?? '') && RULE.test(ls[j + 1] ?? '')) j++; // their row of carries
+    if (!ops.length || ops.some((o) => o !== ops[0]) || (bare && ops[0] === '-')) return null;
     const spec = nums.map(plain).join(` ${ops[0]} `);
+    if (/^[1-9 ]+$/.test(ls[j] ?? '') && (RULE.test(ls[j + 1] ?? '') || (!ends(spec, ls[j]) && ends(spec, ls[j + 1] ?? '')))) j++; // their row of carries
+    // no line above the result: still a written sum, unless it could be a column of small values (10, -4, 6)
+    if (NUMERIC.test(ls[j] ?? '') && ends(spec, ls[j]) && [...nums, ls[j]].filter((n) => n.replace(/\D/g, '').length > 1).length > 1) return { spec, n: j + 1 - i + (RULE.test(ls[j + 1] ?? '') ? 1 : 0) };
     return RULE.test(ls[j] ?? '') && ends(spec, ls[j + 1] ?? '') ? { spec, n: j + 2 - i + (RULE.test(ls[j + 2] ?? '') ? 1 : 0) } : null;
   }
   while (NUMERIC.test(ls[j] ?? '')) j++;
   const own = ls.slice(i + 1, j);
   if ((m = PRODUCT.exec(first))) {
     const spec = `${plain(m[1])} * ${plain(m[2])}`, at = own.map((l, k) => k > 0 && RULE.test(own[k - 1]) && ends(spec, l)).lastIndexOf(true);
-    return at < 0 ? null : { spec, n: at + 2 + (RULE.test(own[at + 1] ?? '') ? 1 : 0) };
+    if (at >= 0) return { spec, n: at + 2 + (RULE.test(own[at + 1] ?? '') ? 1 : 0) };
+    // no line above the result: every row has to be the first number times one digit of the second, in either order
+    const a = BigInt(core(m[1]) || 0), parts = [...core(m[2])].filter((d) => d !== '0').map((d) => core(String(a * BigInt(d)))), rows = own.flatMap((l, k) => (/[1-9]/.test(l) ? [k] : [])), got = rows.slice(0, parts.length).map((k) => core(own[k])).join();
+    if (!a || !parts.length || (parts.length < 2 && core(m[1]).length < 3) || (m[3] && !ends(spec, m[3]))) return null;
+    if (parts.length > 1 && got !== parts.join() && got !== [...parts].reverse().join()) return null;
+    const from = parts.length > 1 ? parts.length : 0, sumAt = [rows[from], /^[1-9 ]+$/.test(own[rows[from]] ?? '') ? rows[from + 1] : undefined].find((k) => k !== undefined && ends(spec, own[k]));
+    return sumAt === undefined ? null : { spec, n: sumAt + 2 + (RULE.test(own[sumAt + 1] ?? '') ? 1 : 0) };
   }
-  if ((m = QUOTIENT.exec(first)) && own.length > 1 && own.some((l) => /^[-−–] ?\d/.test(l))) {
+  if ((m = QUOTIENT.exec(first)) && own.length > 1) {
     const spec = `${plain(m[1])} : ${plain(m[2])}${m[3].includes(',') ? ` = ${plain(m[3])}` : ''}`;
-    return ends(spec, m[3]) ? { spec, n: own.length + 1 } : null;
+    if (!ends(spec, m[3])) return null;
+    if (own.some((l) => /^[-−–] ?\d/.test(l))) return { spec, n: own.length + 1 };
+    const steps = stepsOf(spec).join(), got = own.filter((l) => !RULE.test(l)).map((l) => String(Number(plain(l)))).join(); // no minus signs: only if every step is right
+    return got === steps || `${got},0` === steps ? { spec, n: own.length + 1 } : null;
   }
   return null;
 }
 /** Written sums in a code block or a LaTeX array, or just typed under each other, as [[schriftlich: …]]: in the app's own boxes. */
 function writtenOut(text: string): string {
   const walk = (ls: string[]) => {
-    const bare = ls.map((l) => l.trim().replace(/ +/g, ' ')), out: string[] = [];
+    const bare = ls.map((l) => l.replace(/\\(?:cdot|times)/g, '·').replace(/\{,\}/g, ',').replace(/\$|\*\*|\\[,;:! ]/g, '').replace(/(\d)\s+\([^()]*\)\s*$/, '$1').trim().replace(/ +/g, ' ')), out: string[] = [];
     for (let i = 0; i < ls.length;) { const w = /^\d/.test(bare[i]) ? writtenAt(bare, i) : null; out.push(w ? `[[schriftlich: ${w.spec}]]` : ls[i]); i += w?.n ?? 1; }
     return out.join('\n');
   };
@@ -161,7 +182,7 @@ class Grid {
       const right = Math.max(...this.labels.map((l) => l[1] + 0.5), ...this.strokes.map((s) => s[1])) + 1; // one box in from the margin
       return right * b > width ? null : {
         rows: Math.ceil(this.rows / 2), text,
-        labels: this.labels.map(([row, x, t, size]) => ({ x: (x + 1) * b, y: (row - 0.08) * b - down * fit * size, text: t, size: size * fit, align: 'center' })),
+        labels: this.labels.map(([row, x, t, size]) => ({ x: (x + 1) * b, y: (row - (size < 1 ? 0.18 : 0.08)) * b - down * fit * size, text: t, size: size * fit, align: 'center' })),
         strokes: [...this.strokes.map(([x0, x1, y]): [number, number, number, number] => [(x0 + 1) * b, y * b, (x1 + 1) * b, y * b]), ...(this.down ? [[(this.down[0] + 1) * b, -b, (this.down[0] + 1) * b, this.down[1] * b] as [number, number, number, number]] : [])],
       };
     } };

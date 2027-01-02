@@ -2,6 +2,7 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { MM, PAGE } from '../template/layout';
 import type { PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { strokesOf, type PenStroke } from './ink';
+import { formOf, type Form } from '../sheet/formular';
 
 /** Large and only needed for PDFs: fetched on its own, so the app itself starts sooner. */
 export async function loadPdfjs() {
@@ -25,7 +26,7 @@ function canvasOf(w: number, h: number) {
 
 interface Sheet { page: PDFPageProxy; viewport: PageViewport; pxPerMm: number; of: number }
 const A4 = PAGE.w * MM, widthFor = (tall: number, area: number) => (area ? Math.round(Math.sqrt(area / tall)) : A4);
-const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+export const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 
 /** The pages of a PDF, one at a time to spare memory. area: how many pixels a picture of a page will have; 0 = ~2100 px wide. */
 async function* sheetsOf(file: File, area: number): AsyncGenerator<Sheet> {
@@ -57,7 +58,7 @@ async function paint(page: PDFPageProxy, viewport: PageViewport): Promise<ImageD
 async function picture(file: File, area: number): Promise<{ img: ImageData; pxPerMm: number }> {
   // decoded straight at page width where the browser can: a 12-megapixel photo then never exists at full size
   const bmp = await createImageBitmap(file, { resizeWidth: area ? 2 * A4 : A4, resizeQuality: 'high' }).catch(() => createImageBitmap(file)).catch(() => {
-    throw new Error('Das Bild lässt sich nicht lesen. Bitte als JPG oder PNG aufnehmen oder als PDF exportieren.');
+    throw new Error(/\.hei[cf]$/i.test(file.name) ? 'Dieses Foto ist im Format HEIC, das kann dieser Browser nicht öffnen. Mach einen Screenshot davon oder speichere es als JPG.' : 'Das Bild lässt sich nicht lesen. Bitte als JPG oder PNG aufnehmen oder als PDF exportieren.');
   });
   const W = widthFor(bmp.height / bmp.width, area), s = W / bmp.width;
   if (bmp.height * s > MAX_TALL * W) { bmp.close(); throw new Error('Das Bild ist viel länger als breit – bitte nur eine Seite der Vorlage fotografieren.'); }
@@ -69,10 +70,28 @@ async function picture(file: File, area: number): Promise<{ img: ImageData; pxPe
   return { img, pxPerMm: W / PAGE.w };
 }
 
-/** Render each page of a PDF (or a single image) ~2100 px wide. pxPerMm is exact for PDFs; images are assumed to be A4 wide. */
-export async function* pagesOf(file: File): AsyncGenerator<{ img: ImageData; pxPerMm: number }> {
-  if (isPdf(file)) for await (const { page, viewport, pxPerMm } of sheetsOf(file, 0)) yield { img: await paint(page, viewport), pxPerMm };
-  else yield await picture(file, 0);
+/** A printed word: mm from the top left of the page. h is the size of its letters, they stand at y + 0.8 h. */
+export interface Word { x: number; y: number; w: number; h: number; s: string }
+
+/** The words in the text of a PDF page. Text that runs up or down the page is left out. */
+export async function wordsOf(page: PDFPageProxy): Promise<Word[]> {
+  const { items } = await page.getTextContent(), [a, b, c, d, e, f] = page.getViewport({ scale: 25.4 / 72 }).transform, out: Word[] = [];
+  const wide = (s: string) => [...s].reduce((n, q) => n + (/[iljtfrI.,:;!'|()\[\] ]/.test(q) ? 0.5 : /[mwMW—…]/.test(q) ? 1.5 : /[A-ZÄÖÜ]/.test(q) ? 1.25 : 1), 0);
+  for (const t of items) {
+    if (!('str' in t) || !t.str.trim()) continue;
+    const [p, q, r, s, x, y] = t.transform as number[], dx = a * p + c * q, dy = b * p + d * q, h = Math.hypot(a * r + c * s, b * r + d * s);
+    if (dx <= 0 || Math.abs(dy) > 0.2 * dx || !h) continue;
+    const x0 = a * x + c * y + e, y0 = b * x + d * y + f, mm = (t.width * 25.4) / 72 / wide(t.str);
+    // the file says how long a whole piece of text is, not where its words are
+    for (const m of t.str.matchAll(/_{3,}|[.…]{3,}|(?:(?!_{3}|[.…]{3})\S)+/g)) out.push({ x: x0 + wide(t.str.slice(0, m.index)) * mm, y: y0 - 0.8 * h, w: wide(m[0]) * mm, h, s: m[0] });
+  }
+  return out;
+}
+
+/** Render each page of a PDF (or a single image) ~2100 px wide. pxPerMm is exact for PDFs; images are assumed to be A4 wide. words: what is printed on the page, as far as the file says. form: its form fields. ink: its pen strokes. */
+export async function* pagesOf(file: File): AsyncGenerator<{ img: ImageData; pxPerMm: number; words(): Promise<Word[]>; form(): Promise<Form[]>; ink(): Promise<PenStroke[]> }> {
+  if (isPdf(file)) for await (const { page, viewport, pxPerMm } of sheetsOf(file, 0)) yield { img: await paint(page, viewport), pxPerMm, words: () => wordsOf(page), form: () => formOf(page), ink: () => strokesOf(page, viewport) };
+  else yield { ...await picture(file, FINE), words: async () => [], form: async () => [], ink: async () => [] }; // the page seldom fills the photo: at the width of a page its letters would be too coarse
 }
 
 /** A page of notes. Reading the pen strokes and painting the picture both take time, so only what is asked for is done, before the next page. */
